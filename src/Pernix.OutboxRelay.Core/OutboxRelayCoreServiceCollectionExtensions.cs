@@ -22,6 +22,7 @@ public static class OutboxRelayCoreServiceCollectionExtensions
         services.AddSingleton<OutboxRuntimeState>();
         services.TryAddSingleton<ILeadershipJitter, RandomLeadershipJitter>();
         services.TryAddSingleton(TimeProvider.System);
+        services.AddTokenProviders();
 
         services.AddHostedService<RelayStartupValidator>();
         services.AddHostedService(sp => new OutboxWorkerService(

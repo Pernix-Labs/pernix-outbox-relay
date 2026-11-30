@@ -43,6 +43,8 @@ public sealed class ProviderRegistrationTests
         (typeof(OutboxRuntimeState), ServiceLifetime.Singleton),
         (typeof(ILeadershipJitter), ServiceLifetime.Singleton),
         (typeof(TimeProvider), ServiceLifetime.Singleton),
+        (typeof(TokenProviderSection), ServiceLifetime.Singleton),
+        (typeof(IRelaySectionValidator), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
