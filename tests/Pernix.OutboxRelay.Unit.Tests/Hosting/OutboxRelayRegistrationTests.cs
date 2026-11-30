@@ -42,7 +42,7 @@ public sealed class OutboxRelayRegistrationTests
 
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IOutboxStoreProvider));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IDestinationFactory));
-        Assert.DoesNotContain(services, d => d.ServiceType == typeof(IRelaySectionValidator));
+        Assert.Single(services, d => d.ServiceType == typeof(IRelaySectionValidator));
     }
 
     [Fact]

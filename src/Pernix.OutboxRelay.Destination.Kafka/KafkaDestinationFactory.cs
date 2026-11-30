@@ -13,24 +13,41 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
     private const string OwnSetting = "Kafka";
 
     private readonly ConcurrentDictionary<string, ResolvedDestination> resolved = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Func<ProducerConfig, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer> producerFactory;
+    private readonly Func<ProducerConfig, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer>? producerFactory;
+    private readonly Func<ProducerConfig, KafkaOAuthBearer?, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer>? securedProducerFactory;
     private readonly ILogger logger;
 
     private readonly KafkaClusterSection clusters;
 
     internal KafkaDestinationFactory(ILoggerFactory loggerFactory, KafkaClusterSection clusters)
-        : this(loggerFactory, clusters, BuildProducer)
+        : this(loggerFactory, clusters, null, static (config, oAuthBearer, logger, onFatal, onReport) => BuildProducer(config, oAuthBearer, logger, onFatal, onReport))
     {
     }
 
+    // Test seam: the producer factory never sees the cluster's OAUTHBEARER source.
     internal KafkaDestinationFactory(ILoggerFactory loggerFactory, KafkaClusterSection clusters, Func<ProducerConfig, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer> producerFactory)
+        : this(loggerFactory, clusters, producerFactory ?? throw new ArgumentNullException(nameof(producerFactory)), null)
+    {
+    }
+
+    // Test seam: the producer factory receives the cluster's OAUTHBEARER source, as the default factory does.
+    internal KafkaDestinationFactory(ILoggerFactory loggerFactory, KafkaClusterSection clusters, Func<ProducerConfig, KafkaOAuthBearer?, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer> producerFactory)
+        : this(loggerFactory, clusters, null, producerFactory ?? throw new ArgumentNullException(nameof(producerFactory)))
+    {
+    }
+
+    private KafkaDestinationFactory(
+        ILoggerFactory loggerFactory,
+        KafkaClusterSection clusters,
+        Func<ProducerConfig, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer>? producerFactory,
+        Func<ProducerConfig, KafkaOAuthBearer?, ILogger, Action<Error>, KafkaReportHandler, IKafkaRawProducer>? securedProducerFactory)
     {
         ArgumentNullException.ThrowIfNull(loggerFactory);
         ArgumentNullException.ThrowIfNull(clusters);
-        ArgumentNullException.ThrowIfNull(producerFactory);
 
         this.clusters = clusters;
         this.producerFactory = producerFactory;
+        this.securedProducerFactory = securedProducerFactory;
         logger = loggerFactory.CreateLogger<KafkaDestinationFactory>();
 
         // Loads librdkafka on every start, so a missing native library fails the image smoke test.
@@ -98,7 +115,7 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
                 .Select(o => o.Name ?? string.Empty)
                 .ToArray();
             var addresses = hasRoutes ? KafkaAddressMap.ForRoutes(kafka.Routes!) : KafkaAddressMap.ForTopic(kafka.Topic!);
-            resolved[destination.Name!] = new ResolvedDestination(kafka.Cluster!, addresses, cluster, deadLetterOf);
+            resolved[destination.Name!] = new ResolvedDestination(kafka.Cluster!, addresses, cluster, cluster.SecurityPlan, deadLetterOf);
         }
 
         return failures;
@@ -114,21 +131,34 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
             throw new InvalidOperationException($"Destination '{destination.Name}' was not validated by the Kafka transport.");
         }
 
+        var settings = KafkaClientSettings.Build(target.Cluster, target.SecurityPlan, context.Mode);
+
+        // Every destination on the cluster, dead-letter destinations included, shares the cluster's cached provider.
+        var build = producerFactory;
+        if (securedProducerFactory is { } secured)
+        {
+            var oAuthBearer = settings.OAuthBearer;
+            build = (config, log, onFatal, onReport) => secured(config, oAuthBearer, log, onFatal, onReport);
+        }
+
         return new KafkaDestination(
             name,
             target.Addresses,
             target.ClusterName,
-            KafkaClientSettings.Build(target.Cluster, context.Mode),
+            settings,
             probe: context.IsProbe,
             target.DeadLetterOf,
-            producerFactory,
+            build!,
             logger);
     }
 
     // Test seam: the address table shared by every instance of the destination.
     internal KafkaAddressMap AddressesOf(string destination) => resolved[destination].Addresses;
 
-    internal static IKafkaRawProducer BuildProducer(ProducerConfig config, ILogger logger, Action<Error> onFatal, KafkaReportHandler onReport)
+    internal static IKafkaRawProducer BuildProducer(ProducerConfig config, ILogger logger, Action<Error> onFatal, KafkaReportHandler onReport) =>
+        BuildProducer(config, null, logger, onFatal, onReport);
+
+    internal static IKafkaRawProducer BuildProducer(ProducerConfig config, KafkaOAuthBearer? oAuthBearer, ILogger logger, Action<Error> onFatal, KafkaReportHandler onReport)
     {
         var builder = new Nk.RawProducerBuilder(config);
         builder.SetDeliveryReportHandler(KafkaRawProducer.ReportHandler(onReport));
@@ -143,13 +173,27 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
             }
         });
 
+        KafkaOAuthBearerRefresher? refresher = null;
+        if (oAuthBearer is not null)
+        {
+            var owned = refresher = new KafkaOAuthBearerRefresher(oAuthBearer, logger);
+            KafkaOAuthBearerRefresher.ISink? sink = null;
+            builder.SetOAuthBearerTokenRefreshHandler((client, _) => owned.Refresh(sink ??= new KafkaOAuthBearerRefresher.NanovSink(client)));
+        }
+
         try
         {
-            return new KafkaRawProducer(builder.BuildRaw());
+            return new KafkaRawProducer(builder.BuildRaw(), refresher);
         }
         catch (Nk.KafkaException ex)
         {
+            refresher?.Dispose();
             throw new KafkaException(KafkaRawProducer.ToStock(ex.Error));
+        }
+        catch
+        {
+            refresher?.Dispose();
+            throw;
         }
     }
 
@@ -181,5 +225,5 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
         }
     }
 
-    private sealed record ResolvedDestination(string ClusterName, KafkaAddressMap Addresses, KafkaClusterOptions Cluster, IReadOnlyList<string> DeadLetterOf);
+    private sealed record ResolvedDestination(string ClusterName, KafkaAddressMap Addresses, KafkaClusterOptions Cluster, KafkaSecurityPlan? SecurityPlan, IReadOnlyList<string> DeadLetterOf);
 }

@@ -12,17 +12,34 @@ internal sealed class KafkaClusterSection : IRelaySectionValidator
     private readonly IReadOnlyList<string> failures;
 
     public KafkaClusterSection(RelayConfiguration configuration)
+        : this(configuration, new KafkaCredentialSection(configuration), new TokenProviderSection(configuration, [], TimeProvider.System))
+    {
+    }
+
+    public KafkaClusterSection(RelayConfiguration configuration, KafkaCredentialSection credentials, TokenProviderSection tokenProviders)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(credentials);
+        ArgumentNullException.ThrowIfNull(tokenProviders);
 
         // Elements are bound one by one: binding a whole dictionary silently drops elements that fail to convert.
-        var bindFailures = new List<string>();
-        foreach (var cluster in configuration.Section.GetSection(Key).GetChildren())
+        var allFailures = new List<string>();
+        foreach (var section in configuration.Section.GetSection(Key).GetChildren())
         {
-            clusters[cluster.Key] = RelayOptionsBinder.BindSection<KafkaClusterOptions>(cluster, $"{Key}[{cluster.Key}]", bindFailures);
+            var path = $"{Key}[{section.Key}]";
+            var clusterFailures = new List<string>();
+            var cluster = RelayOptionsBinder.BindSection<KafkaClusterOptions>(section, path, clusterFailures);
+            KafkaSecurityValidator.Validate(cluster, path, credentials, tokenProviders, clusterFailures);
+            if (clusterFailures.Count == 0)
+            {
+                cluster.SecurityPlan = KafkaSecurityPlan.Build(section.Key, cluster.Security, credentials, tokenProviders);
+            }
+
+            clusters[section.Key] = cluster;
+            allFailures.AddRange(clusterFailures);
         }
 
-        failures = bindFailures.Distinct(StringComparer.Ordinal).ToList();
+        failures = allFailures.Distinct(StringComparer.Ordinal).ToList();
     }
 
     // Bound once in the constructor from RelayConfiguration.Section, the same section RelayStartupValidator passes.

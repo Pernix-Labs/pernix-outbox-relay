@@ -18,4 +18,7 @@ internal static partial class KafkaLog
 
     [LoggerMessage(EventId = 204, Level = LogLevel.Information, Message = "Kafka producer rebuilt for destination {Destination}")]
     public static partial void KafkaProducerRebuilt(this ILogger logger, string destination);
+
+    [LoggerMessage(EventId = 205, Level = LogLevel.Warning, Message = "Kafka token refresh for cluster {Cluster} via token provider {TokenProvider} failed: {Failure}")]
+    public static partial void KafkaTokenRefreshFailed(this ILogger logger, string cluster, string tokenProvider, string failure);
 }

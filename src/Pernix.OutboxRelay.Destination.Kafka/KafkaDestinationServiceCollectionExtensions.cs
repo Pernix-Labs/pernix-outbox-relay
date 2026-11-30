@@ -13,7 +13,14 @@ public static class KafkaDestinationServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddSingleton(sp => new KafkaClusterSection(sp.GetRequiredService<RelayConfiguration>()));
+        services.AddTokenProviders();
+        services.TryAddSingleton(sp => new KafkaCredentialSection(sp.GetRequiredService<RelayConfiguration>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRelaySectionValidator, KafkaCredentialSection>(
+            sp => sp.GetRequiredService<KafkaCredentialSection>()));
+        services.TryAddSingleton(sp => new KafkaClusterSection(
+            sp.GetRequiredService<RelayConfiguration>(),
+            sp.GetRequiredService<KafkaCredentialSection>(),
+            sp.GetRequiredService<TokenProviderSection>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IRelaySectionValidator, KafkaClusterSection>(
             sp => sp.GetRequiredService<KafkaClusterSection>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IDestinationFactory, KafkaDestinationFactory>(

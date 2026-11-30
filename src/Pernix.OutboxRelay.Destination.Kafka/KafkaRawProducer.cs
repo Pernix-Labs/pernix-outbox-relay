@@ -4,7 +4,7 @@ using Nk = Nanov.Kafka;
 
 namespace Pernix.OutboxRelay.Destination.Kafka;
 
-internal sealed class KafkaRawProducer(Nk.IRawProducer raw) : IKafkaRawProducer
+internal sealed class KafkaRawProducer(Nk.IRawProducer raw, IDisposable? refresher = null) : IKafkaRawProducer
 {
     public Error? Produce(KafkaAddress address, byte[]? key, byte[] value, MessageHeaders headers, nint opaque)
     {
@@ -41,7 +41,11 @@ internal sealed class KafkaRawProducer(Nk.IRawProducer raw) : IKafkaRawProducer
         }
     }
 
-    public void Dispose() => raw.Dispose();
+    public void Dispose()
+    {
+        refresher?.Dispose();
+        raw.Dispose();
+    }
 
     internal static Nk.RawDeliveryReportHandler ReportHandler(KafkaReportHandler onReport) =>
         (in Nk.RawDeliveryReport report) => Cross(report.Opaque, report.ErrorCode, report.Status, onReport);

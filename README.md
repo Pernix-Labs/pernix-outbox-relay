@@ -131,6 +131,7 @@ dotnet add package Pernix.OutboxRelay.Hosting
 dotnet add package Pernix.OutboxRelay.Outbox.PostgreSql
 dotnet add package Pernix.OutboxRelay.Destination.Kafka   # Kafka destinations
 dotnet add package Pernix.OutboxRelay.Destination.Http    # Http destinations
+dotnet add package Pernix.OutboxRelay.Credentials.Google  # GCP Managed Kafka (OAUTHBEARER)
 ```
 
 Or run the image: `ghcr.io/pernix-labs/pernix-outbox-relay:<version>`.
@@ -140,13 +141,14 @@ Or run the image: `ghcr.io/pernix-labs/pernix-outbox-relay:<version>`.
 | `Pernix.OutboxRelay.Client` | Producer | Contracts: `OutboxMessage`, `OutboxHeaders`, `IOutboxPublisher`. |
 | `Pernix.OutboxRelay.Client.PostgreSql` | Producer | PostgreSQL publisher (`AddPostgreSqlOutboxPublisher`) and the outbox DDL scripts (`PostgreSqlOutboxSchema`). |
 | `Pernix.OutboxRelay.Client.EntityFrameworkCore` | Producer | EF Core queue (`UseOutbox`, `AddOutboxQueue`, `IOutboxQueue<TContext>`). |
-| `Pernix.OutboxRelay.Core` | Relay | Relay engine and provider abstractions. Referenced by the other four. |
+| `Pernix.OutboxRelay.Core` | Relay | Relay engine, provider abstractions and token provider contract. Referenced by the other five. |
 | `Pernix.OutboxRelay.Hosting` | Relay | `AddOutboxRelay`, health checks, telemetry helpers. Registers no outbox provider or destination. |
 | `Pernix.OutboxRelay.Outbox.PostgreSql` | Relay | PostgreSQL outbox provider (`AddPostgreSqlOutbox`). |
 | `Pernix.OutboxRelay.Destination.Kafka` | Relay | Kafka destination (`AddKafkaDestination`). |
 | `Pernix.OutboxRelay.Destination.Http` | Relay | Http destination (`AddHttpDestination`). |
+| `Pernix.OutboxRelay.Credentials.Google` | Relay | Token provider `GoogleManagedKafka` for GCP Managed Kafka (`AddGoogleCredentials`). |
 
-Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the five relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Released versions are the `relay/v*` and `client/v*` [tags](https://github.com/Pernix-Labs/pernix-outbox-relay/tags) ([Release](docs/development.md#release)).
+Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the six relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Released versions are the `relay/v*` and `client/v*` [tags](https://github.com/Pernix-Labs/pernix-outbox-relay/tags) ([Release](docs/development.md#release)).
 
 ## Quick start
 
@@ -328,7 +330,7 @@ docker run \
 
 - **Configuration.** appsettings (mounted as `/app/appsettings.Production.json`) or the same settings as environment variables. All sources load once at startup: a change needs a restart.
 - **Database.** The relay role needs `SELECT, UPDATE, DELETE` on the outbox table, plus `pg_monitor` for the `outbox.gate_lag` gauge. Connect directly to the primary endpoint: no RDS Proxy, no PgBouncer transaction pooling, because leadership uses session advisory locks. [Database prerequisites](docs/runbook.md#3-database-prerequisites).
-- **Kafka.** Topics exist before the first start. The dead-letter topic is not compacted. `PLAINTEXT` only. [Kafka](docs/configuration.md#kafka).
+- **Kafka.** Topics exist before the first start. The dead-letter topic is not compacted. `PLAINTEXT`, TLS, SASL `PLAIN`, `SCRAM` and `OAUTHBEARER` (GCP Managed Kafka). [Kafka security](docs/configuration.md#kafka-security), Cloud Run + Managed Kafka: [runbook 2e](docs/runbook.md#2e-cloud-run--gcp-managed-kafka).
 - **Shutdown.** `HostOptions:ShutdownTimeout` at least the stop budget `OutboxRelay:StopBudget` + 1 s. With the default 27 s budget that is `00:00:28` (the image default), with `terminationGracePeriodSeconds` at least `30`. The stop counts from `ApplicationStopping` (SIGTERM). [Graceful stop](docs/delivery.md#graceful-stop), Cloud Run: [runbook 2d](docs/runbook.md#2d-cloud-run).
 - **Health.** `GET :5612/livez` and `GET :5612/readyz`. Port 5612 is the only port. [Health](docs/configuration.md#health).
 - **Metrics.** Exported over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`. There is no scrape endpoint. [Metrics](docs/configuration.md#metrics), [alerts](docs/runbook.md#5-alerts).

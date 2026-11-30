@@ -16,6 +16,7 @@
     <ProjectReference Include="..\Pernix.OutboxRelay.Outbox.PostgreSql\Pernix.OutboxRelay.Outbox.PostgreSql.csproj" />
     <ProjectReference Include="..\Pernix.OutboxRelay.Destination.Kafka\Pernix.OutboxRelay.Destination.Kafka.csproj" />
     <ProjectReference Include="..\Pernix.OutboxRelay.Destination.Http\Pernix.OutboxRelay.Destination.Http.csproj" />
+    <ProjectReference Include="..\Pernix.OutboxRelay.Credentials.Google\Pernix.OutboxRelay.Credentials.Google.csproj" />
   </ItemGroup>
 
 </Project>

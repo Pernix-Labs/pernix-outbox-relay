@@ -331,15 +331,24 @@ internal sealed class KafkaDestination : IDestination
     private async Task DescribeAsync(KafkaAddress[] undescribed, CancellationToken ct)
     {
         IAdminClient admin;
+        KafkaOAuthBearerRefresher? refresher = null;
         try
         {
-            admin = new AdminClientBuilder(settings.Admin)
+            var builder = new AdminClientBuilder(settings.Admin)
                 .SetLogHandler((_, message) => KafkaDestinationFactory.OnClientLog(logger, message))
-                .SetErrorHandler((client, error) => KafkaDestinationFactory.OnClientError(logger, client.Name, error))
-                .Build();
+                .SetErrorHandler((client, error) => KafkaDestinationFactory.OnClientError(logger, client.Name, error));
+            if (settings.OAuthBearer is { } oAuthBearer)
+            {
+                var owned = refresher = new KafkaOAuthBearerRefresher(oAuthBearer, logger);
+                KafkaOAuthBearerRefresher.ISink? sink = null;
+                builder.SetOAuthBearerTokenRefreshHandler((client, _) => owned.Refresh(sink ??= new KafkaOAuthBearerRefresher.ConfluentSink(client)));
+            }
+
+            admin = builder.Build();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            refresher?.Dispose();
             throw InvalidConfiguration();
         }
 
@@ -396,6 +405,7 @@ internal sealed class KafkaDestination : IDestination
         }
         finally
         {
+            refresher?.Dispose();
             await DisposeClientAsync(admin).ConfigureAwait(false);
         }
 

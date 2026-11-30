@@ -27,11 +27,12 @@ internal sealed class KafkaClientSettings
         ["metadata.broker.list"] = "bootstrap.servers",
     };
 
-    private KafkaClientSettings(ProducerConfig producer, AdminClientConfig admin, int messageMaxBytes)
+    private KafkaClientSettings(ProducerConfig producer, AdminClientConfig admin, int messageMaxBytes, KafkaOAuthBearer? oAuthBearer)
     {
         Producer = producer;
         Admin = admin;
         MessageMaxBytes = messageMaxBytes;
+        OAuthBearer = oAuthBearer;
     }
 
     public ProducerConfig Producer { get; }
@@ -40,9 +41,23 @@ internal sealed class KafkaClientSettings
 
     public int MessageMaxBytes { get; }
 
+    public KafkaOAuthBearer? OAuthBearer { get; }
+
     public static KafkaClientSettings Build(KafkaClusterOptions cluster, OrderingMode mode)
     {
         ArgumentNullException.ThrowIfNull(cluster);
+        return Build(cluster, cluster.SecurityPlan, mode);
+    }
+
+    public static KafkaClientSettings Build(KafkaClusterOptions cluster, KafkaSecurityPlan? plan, OrderingMode mode)
+    {
+        ArgumentNullException.ThrowIfNull(cluster);
+
+        // Never fall back to an unsecured client for a cluster that declares Security.
+        if (cluster.Security is not null && plan is null)
+        {
+            throw new InvalidOperationException("Kafka cluster declares Security but has no validated security plan.");
+        }
 
         if (!Forced.TryGetValue(mode, out var forced))
         {
@@ -65,6 +80,12 @@ internal sealed class KafkaClientSettings
 
         producer.Set("bootstrap.servers", cluster.BootstrapServers);
         admin.Set("bootstrap.servers", cluster.BootstrapServers);
+        foreach (var (key, value) in plan?.Keys ?? [])
+        {
+            producer.Set(key, value);
+            admin.Set(key, value);
+        }
+
         foreach (var (key, value) in forced)
         {
             producer.Set(key, value);
@@ -73,7 +94,7 @@ internal sealed class KafkaClientSettings
         var messageMaxBytes = int.TryParse(producer.Get("message.max.bytes"), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
             ? parsed
             : DefaultMessageMaxBytes;
-        return new KafkaClientSettings(producer, admin, messageMaxBytes);
+        return new KafkaClientSettings(producer, admin, messageMaxBytes, plan?.OAuthBearer);
     }
 
     private static Dictionary<string, string> ForcedSet(string lingerMs, string messageTimeoutMs) => new(StringComparer.Ordinal)

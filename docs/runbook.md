@@ -142,6 +142,93 @@ Cloud Run sends SIGKILL 10 s after SIGTERM. Set an 8 s stop budget and a 9 s hos
 
 As env vars: `OutboxRelay__StopBudget=00:00:08` and `HostOptions__ShutdownTimeout=00:00:09`. The leader drains sends until T0 + 5.926 s, runs commits and disposes until T0 + 7.407 s and closes its session by T0 + 8 s ([Graceful stop](delivery.md#graceful-stop)). Startup logs `StopBudgetConfigured` (event 133) with these offsets. A shorter budget cuts more in-flight work on stop: cut rows stay in the table and the next leader sends them again, so expect more duplicates, never loss.
 
+### 2e. Cloud Run + GCP Managed Kafka
+
+The 2b settings on Cloud Run, delivering to a GCP Managed Service for Apache Kafka cluster over SASL_SSL with OAUTHBEARER. The relay authenticates as the Cloud Run service account through the `GoogleManagedKafka` token provider. No Kafka secret is stored. Settings: [Kafka security](configuration.md#kafka-security), [Token providers](configuration.md#token-providers).
+
+Prerequisites:
+
+- A service account for the relay with `roles/managedkafka.client` on the project or the cluster:
+
+  ```sh
+  gcloud projects add-iam-policy-binding <project> \
+    --member=serviceAccount:outbox-relay@<project>.iam.gserviceaccount.com \
+    --role=roles/managedkafka.client
+  ```
+
+- The same service account can read the connection string secret (`roles/secretmanager.secretAccessor` on `<secret>`).
+- `<subnet-with-kafka-access>` is a subnet the cluster's network configuration names, so the bootstrap address resolves and routes inside the VPC.
+- Both topics exist. The dead-letter topic is not compacted.
+
+Deploy:
+
+```sh
+# Service account needs roles/managedkafka.client on the project (or cluster).
+gcloud run deploy outbox-relay \
+  --image=<registry>/outbox-relay:<version> \
+  --service-account=outbox-relay@<project>.iam.gserviceaccount.com \
+  --network=<vpc> --subnet=<subnet-with-kafka-access> --vpc-egress=private-ranges-only \
+  --no-cpu-throttling --min-instances=1 \
+  --set-secrets=OutboxRelay__ConnectionStrings__Main=<secret>:latest \
+  --env-vars-file=relay.env.yaml
+```
+
+`relay.env.yaml`, complete apart from the connection string, which `--set-secrets` supplies. It includes the 2d stop budget. Values are quoted so YAML keeps them as strings. `CloudRunManagedKafkaExampleTests` loads this block and validates it.
+
+```yaml
+# relay.env.yaml
+SERVICE_VERSION: "<version>"
+HostOptions__ShutdownTimeout: "00:00:09"
+OutboxRelay__StopBudget: "00:00:08"
+OutboxRelay__TokenProviders__Gcp__Kind: "GoogleManagedKafka"
+OutboxRelay__KafkaClusters__Main__BootstrapServers: "bootstrap.<cluster-id>.<region>.managedkafka.<project>.cloud.goog:9092"
+OutboxRelay__KafkaClusters__Main__Security__Protocol: "SaslSsl"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__Mechanism: "OAuthBearer"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__TokenProvider: "Gcp"
+OutboxRelay__Destinations__0__Name: "Events"
+OutboxRelay__Destinations__0__Transport: "Kafka"
+OutboxRelay__Destinations__0__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__0__Kafka__Topic: "<topic>"
+OutboxRelay__Destinations__1__Name: "EventsDlq"
+OutboxRelay__Destinations__1__Transport: "Kafka"
+OutboxRelay__Destinations__1__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__1__Kafka__Topic: "<dead-letter-topic>"
+OutboxRelay__Outboxes__0__Name: "Main"
+OutboxRelay__Outboxes__0__Destination: "Events"
+OutboxRelay__Outboxes__0__Database__Provider: "PostgreSql"
+OutboxRelay__Outboxes__0__Database__Connection: "Main"
+OutboxRelay__Outboxes__0__Database__Table: "public.outbox"
+OutboxRelay__Outboxes__0__Polling__Interval: "00:00:01"
+OutboxRelay__Outboxes__0__Polling__BatchSize: "500"
+OutboxRelay__Outboxes__0__Retry__MaxRetryAttempts: "3"
+OutboxRelay__Outboxes__0__Retry__InitialDelay: "00:00:10"
+OutboxRelay__Outboxes__0__Retry__BackoffMultiplier: "2.0"
+OutboxRelay__Outboxes__0__Retry__MaxDelay: "00:05:00"
+OutboxRelay__Outboxes__0__DeadLetter__Destination: "EventsDlq"
+OutboxRelay__Outboxes__0__Ordering__Mode: "PerKey"
+OutboxRelay__Outboxes__0__Ordering__OnPermanentFailure: "Continue"
+```
+
+Every key is dot-free, so Cloud Run accepts each name. Do not set `security.protocol` or any other [owned key](configuration.md#kafka-security) under `Producer`: `Security` sets them and startup refuses the duplicate.
+
+**`Security.Tls.CaFile`.** Leave it unset for Managed Kafka. The brokers present certificates from a public CA, and the relay sets `ssl.ca.location=probe`, so librdkafka finds the image's system bundle. Set it when:
+
+- the broker certificate comes from a private or self-signed CA: point it at a PEM file with that CA, mounted into the container;
+- `probe` does not find the system bundle (TLS handshake failures in event 202 against a public-CA broker): set `OutboxRelay__KafkaClusters__Main__Security__Tls__CaFile: "/etc/ssl/certs/ca-certificates.crt"`.
+
+Startup logs `GoogleTokenProviderReady` (event 400) with the service account email once the first token is fetched. That is the identity the broker sees.
+
+Troubleshooting:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `KafkaTokenRefreshFailed` (event 205) with `InvalidOperationException`, then `describe timed out` at start | No ADC in the container, or ADC cannot report an email (gcloud user login, external account) and no `Principal` is set | On Cloud Run, check `--service-account`. Otherwise set `OutboxRelay__TokenProviders__Gcp__GoogleManagedKafka__Principal` to the identity's email. |
+| Event 205 with `HttpRequestException` or `TokenResponseException` | Metadata server or token endpoint unreachable, or IAM refuses the token | Check egress to `metadata.google.internal` and the service account's state. |
+| `KafkaClientError` (event 202) with an authentication error, no 205 | The broker rejects the token: the service account lacks `roles/managedkafka.client`, or the token format is wrong | Grant the role (prerequisites). If the role is present, report the 202 text with the relay version. |
+| Event 202 with an SSL handshake or certificate verify error | Wrong CA, or `probe` found no bundle | See `Security.Tls.CaFile` above. |
+| `OutboxRelay.Destinations[<name>]: topic '<topic>' describe timed out` at start, no 205 or 202 | The bootstrap address does not resolve or route from the subnet, or the port is not `9092` | Check `--network`, `--subnet`, the cluster's network configuration and `BootstrapServers`. |
+| `OutboxRelay.KafkaClusters[Main].Producer.<key>: set by Security; remove it` | A `Producer` entry sets a key `Security` owns | Remove the `Producer` entry. |
+
 ## 3. Database prerequisites
 
 - **DDL.** The domain applies [`V001__create_outbox.sql`](../sql/postgresql/V001__create_outbox.sql) with its own migration tool. The relay never runs DDL. The `route` column is required: startup refuses an outbox table without it. Startup also refuses an outbox table whose relay columns differ from V001 in type or nullability, so apply the script's column definitions unchanged.

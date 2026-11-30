@@ -43,12 +43,16 @@ public sealed class ProviderRegistrationTests
         (typeof(OutboxRuntimeState), ServiceLifetime.Singleton),
         (typeof(ILeadershipJitter), ServiceLifetime.Singleton),
         (typeof(TimeProvider), ServiceLifetime.Singleton),
+        (typeof(TokenProviderSection), ServiceLifetime.Singleton),
+        (typeof(IRelaySectionValidator), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IHostedService), ServiceLifetime.Singleton),
         (typeof(IOutboxStoreProvider), ServiceLifetime.Singleton),
+        (typeof(KafkaCredentialSection), ServiceLifetime.Singleton),
+        (typeof(IRelaySectionValidator), ServiceLifetime.Singleton),
         (typeof(KafkaClusterSection), ServiceLifetime.Singleton),
         (typeof(IRelaySectionValidator), ServiceLifetime.Singleton),
         (typeof(IDestinationFactory), ServiceLifetime.Singleton),
@@ -82,15 +86,18 @@ public sealed class ProviderRegistrationTests
     }
 
     [Fact]
-    public void AddKafkaDestination_registers_factory_and_its_cluster_section_as_validator()
+    public void AddKafkaDestination_registers_factory_and_its_sections_as_validators()
     {
         using var provider = WithRelayConfiguration().AddLogging().AddKafkaDestination().BuildServiceProvider();
 
         var factory = Assert.IsType<KafkaDestinationFactory>(Assert.Single(provider.GetServices<IDestinationFactory>()));
-        var validator = Assert.Single(provider.GetServices<IRelaySectionValidator>());
+        var validators = provider.GetServices<IRelaySectionValidator>().ToList();
         Assert.Equal("Kafka", factory.Transport);
-        Assert.Same(ClustersOf(factory), validator);
-        Assert.Same(provider.GetRequiredService<KafkaClusterSection>(), validator);
+        Assert.Equal(3, validators.Count);
+        Assert.Same(provider.GetRequiredService<TokenProviderSection>(), validators[0]);
+        Assert.Same(provider.GetRequiredService<KafkaCredentialSection>(), validators[1]);
+        Assert.Same(ClustersOf(factory), validators[2]);
+        Assert.Same(provider.GetRequiredService<KafkaClusterSection>(), validators[2]);
     }
 
     [Fact]

@@ -22,6 +22,7 @@
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <PackageVersion Include="Nanov.Kafka" Version="[2.16.0.3]" />
     <PackageVersion Include="librdkafka.redist" Version="2.16.0" />
+    <PackageVersion Include="Google.Apis.Auth" Version="1.78.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Tests -->
