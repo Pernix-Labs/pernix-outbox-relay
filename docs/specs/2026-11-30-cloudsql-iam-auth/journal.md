@@ -53,3 +53,4 @@ run: run_7afebe6c94af
 - 2026-11-30T17:19:16Z note — closeout review: no blockers; rework task_a8a6696e2734 for F1 (sync Dispose blocks on lazy build gate), F2 (partial Build/Dispose leak), F5 ([::1]garbage local), F6 (Principal untrimmed), F8 confirm; F3/F4/F7 accepted as-is
 - 2026-11-30T17:43:31Z note — closeout rework 23cc8da: F1 F2 F5 F6 fixed, F8 no change (Provider required); unit 2031/0 failed, alloc 8/8, PG integration 130/130
 - 2026-11-30T17:44:22Z note — re-review of 23cc8da: no blockers/should-fix; nits accepted (fetch not cancelled on dispose but bounded by TokenFetchBound, build after dispose then disposed, whitespace Principal no fallback as before)
+- 2026-11-30T17:44:57Z gate — ask on task_e3aafbdd1bb4 (status completed): PR https://github.com/Pernix-Labs/pernix-outbox-relay/pull/14 verdict?
