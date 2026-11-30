@@ -13,6 +13,7 @@ units:
       - src/Pernix.OutboxRelay.Outbox.PostgreSql/Pernix.OutboxRelay.Outbox.PostgreSql.csproj
       - src/Pernix.OutboxRelay.Destination.Kafka/Pernix.OutboxRelay.Destination.Kafka.csproj
       - src/Pernix.OutboxRelay.Destination.Http/Pernix.OutboxRelay.Destination.Http.csproj
+      - src/Pernix.OutboxRelay.Credentials.Google/Pernix.OutboxRelay.Credentials.Google.csproj
     extra-inputs:
       - src/RelayPackage.props   # imported by relay csprojs, copied by Dockerfile COPY src/
   - name: client
