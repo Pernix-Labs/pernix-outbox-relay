@@ -98,7 +98,7 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
                 .Select(o => o.Name ?? string.Empty)
                 .ToArray();
             var addresses = hasRoutes ? KafkaAddressMap.ForRoutes(kafka.Routes!) : KafkaAddressMap.ForTopic(kafka.Topic!);
-            resolved[destination.Name!] = new ResolvedDestination(kafka.Cluster!, addresses, cluster, deadLetterOf);
+            resolved[destination.Name!] = new ResolvedDestination(kafka.Cluster!, addresses, cluster, cluster.SecurityPlan, deadLetterOf);
         }
 
         return failures;
@@ -118,7 +118,7 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
             name,
             target.Addresses,
             target.ClusterName,
-            KafkaClientSettings.Build(target.Cluster, context.Mode),
+            KafkaClientSettings.Build(target.Cluster, target.SecurityPlan, context.Mode),
             probe: context.IsProbe,
             target.DeadLetterOf,
             producerFactory,
@@ -181,5 +181,5 @@ public sealed class KafkaDestinationFactory : IDestinationFactory
         }
     }
 
-    private sealed record ResolvedDestination(string ClusterName, KafkaAddressMap Addresses, KafkaClusterOptions Cluster, IReadOnlyList<string> DeadLetterOf);
+    private sealed record ResolvedDestination(string ClusterName, KafkaAddressMap Addresses, KafkaClusterOptions Cluster, KafkaSecurityPlan? SecurityPlan, IReadOnlyList<string> DeadLetterOf);
 }
