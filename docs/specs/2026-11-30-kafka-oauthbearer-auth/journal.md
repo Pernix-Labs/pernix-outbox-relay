@@ -43,3 +43,5 @@ run: run_cbcea08e5d14
 - 2026-11-30T12:29:11Z note — coord 6 nit: TestCertificates.cs:410 catches IOException only on cleanup
 - 2026-11-30T12:30:17Z note — closeout Q: Credentials.Google missing from .github/release-units.yml relay packages; answered A (add it + development.md row), within Req9 AC3
 - 2026-11-30T12:30:42Z closeout — all 8 coords approved; closeout added Credentials.Google to release-units.yml + development.md
+- 2026-11-30T12:33:26Z note — closeout review: no critical/high; rework for 4 findings (Google expiry fallback overstated for impersonated/self-signed JWT, CachedTokenProvider atomic dispose, unobserved fetch exception, numeric enum validation); SaslPlaintext cleartext by design D3
+- 2026-11-30T12:39:23Z note — closeout review rework a81d200 re-reviewed clean; follow-up (non-blocking): cache 5m margin vs Google.Apis.Auth own refresh floor means new token arrives late in token life, little buffer for a transient Google failure in the last minute
