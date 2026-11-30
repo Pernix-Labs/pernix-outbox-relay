@@ -11,6 +11,9 @@ internal sealed class PostgreSqlPasswordCallback
     private readonly string providerName;
     private readonly ITokenProvider provider;
 
+    // Npgsql retries a failed open (GSS or TLS Prefer fallback) and calls again. A timed-out fetch is not waited twice.
+    private Task<AccessToken>? timedOut;
+
     public PostgreSqlPasswordCallback(string providerName, ITokenProvider provider)
     {
         this.providerName = providerName ?? throw new ArgumentNullException(nameof(providerName));
@@ -81,12 +84,28 @@ internal sealed class PostgreSqlPasswordCallback
     private async ValueTask<AccessToken> SlowTokenAsync(ValueTask<AccessToken> pending)
     {
         var fetch = pending.AsTask();
+        if (Volatile.Read(ref timedOut) is { } previous)
+        {
+            if (!previous.IsCompleted)
+            {
+                _ = PostgreSqlCommands.Abandon(fetch);
+                throw Wrap(new TimeoutException());
+            }
+
+            _ = Interlocked.CompareExchange(ref timedOut, null, previous);
+        }
+
         try
         {
             return await fetch.WaitAsync(TokenFetchBound).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            if (!fetch.IsCompleted)
+            {
+                Volatile.Write(ref timedOut, fetch);
+            }
+
             // The shared fetch keeps running in the cache. Observed so a late fault is not unobserved.
             _ = PostgreSqlCommands.Abandon(fetch);
             throw Wrap(ex);

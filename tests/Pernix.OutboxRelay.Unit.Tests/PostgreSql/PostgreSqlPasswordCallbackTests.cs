@@ -99,6 +99,62 @@ public sealed class PostgreSqlPasswordCallbackTests
     }
 
     [Fact]
+    public async Task Second_call_on_a_timed_out_pending_fetch_fails_without_waiting_again()
+    {
+        var bound = TimeSpan.FromMilliseconds(300);
+        var provider = new FakePasswordTokenProvider { Gate = new TaskCompletionSource() };
+        var callback = new PostgreSqlPasswordCallback("gcp", provider) { TokenFetchBound = bound };
+        var total = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsAsync<PostgreSqlPasswordTokenException>(async () => await callback.PasswordAsync(Settings, CancellationToken.None));
+        var second = System.Diagnostics.Stopwatch.StartNew();
+        var ex = await Assert.ThrowsAsync<PostgreSqlPasswordTokenException>(async () => await callback.PasswordAsync(Settings, CancellationToken.None));
+
+        Assert.True(second.Elapsed < bound / 2, $"second call waited {second.Elapsed}");
+        Assert.True(total.Elapsed < bound * 1.5, $"two calls took {total.Elapsed}, bound {bound}");
+        Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Equal("token provider 'gcp' failed (TimeoutException)", ex.Message);
+        provider.Gate.SetResult();
+    }
+
+    [Fact]
+    public async Task Fetch_completing_after_a_timeout_is_used_by_the_next_call()
+    {
+        var provider = new FakePasswordTokenProvider { Gate = new TaskCompletionSource() };
+        var callback = new PostgreSqlPasswordCallback("gcp", provider) { TokenFetchBound = TimeSpan.FromMilliseconds(50) };
+        await Assert.ThrowsAsync<PostgreSqlPasswordTokenException>(async () => await callback.PasswordAsync(Settings, CancellationToken.None));
+
+        provider.Gate.SetResult();
+
+        Assert.Equal("token-sentinel-7f3c", await callback.PasswordAsync(Settings, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Timed_out_fetch_completing_clears_the_memo_and_the_next_pending_fetch_is_waited_normally(bool faulted)
+    {
+        var first = new TaskCompletionSource();
+        var provider = new FakePasswordTokenProvider { Gate = first };
+        var callback = new PostgreSqlPasswordCallback("gcp", provider) { TokenFetchBound = TimeSpan.FromMilliseconds(50) };
+        await Assert.ThrowsAsync<PostgreSqlPasswordTokenException>(async () => await callback.PasswordAsync(Settings, CancellationToken.None));
+
+        provider.Failure = faulted ? new InvalidOperationException(Sentinel) : null;
+        first.SetResult();
+        provider.Failure = null;
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.Gate = next;
+        provider.Value = "rotated";
+
+        var password = callback.PasswordAsync(Settings, CancellationToken.None);
+        await Task.Delay(10, TestContext.Current.CancellationToken);
+        Assert.False(password.IsCompleted, "next call failed fast instead of waiting");
+        next.SetResult();
+
+        Assert.Equal("rotated", await password);
+    }
+
+    [Fact]
     public void Default_bound_fires_one_second_before_the_open_deadline()
     {
         var callback = new PostgreSqlPasswordCallback("gcp", new FakePasswordTokenProvider());
