@@ -155,6 +155,7 @@ Every failure of a relay setting starts with `OutboxRelay.`, the section it came
 
 Stop budget failures:
 
+- `OutboxRelay.StopBudget: must be a duration in hh:mm:ss form` for a value that is not a `TimeSpan` in `hh:mm:ss` form, such as `8` or `8s`. The value is not echoed.
 - `OutboxRelay.StopBudget: must be at least 00:00:04` for a value below the minimum, zero or negative.
 - `HostOptions.ShutdownTimeout: must be at least <StopBudget + 1 s> to cover the <StopBudget> s stop budget`, for example `HostOptions.ShutdownTimeout: must be at least 00:00:09 to cover the 8 s stop budget`. With the default budget the text is `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget`. Not reported when `StopBudget` itself fails.
 
