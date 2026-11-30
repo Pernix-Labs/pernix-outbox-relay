@@ -1,6 +1,9 @@
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
+using Pernix.OutboxRelay.Core.Leadership;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Pernix.OutboxRelay.Unit.Tests.Configuration;
@@ -39,10 +42,12 @@ public sealed class RelayConfigurationValidatorTests
 
     private readonly FakeDestinationFactory factory = new();
 
-    private IReadOnlyList<string> Validate(params OrderingMode[] supportedModes)
+    private IReadOnlyList<string> Validate(params OrderingMode[] supportedModes) =>
+        Validate(new FakeProvider("PostgreSql", supportedModes.Length == 0 ? AllModes : supportedModes));
+
+    private IReadOnlyList<string> Validate(IOutboxStoreProvider provider)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-        var provider = new FakeProvider("PostgreSql", supportedModes.Length == 0 ? AllModes : supportedModes);
         return RelayConfigurationValidator.Validate(
             RelayOptionsBinder.Bind(configuration),
             configuration.GetConnectionString,
@@ -539,6 +544,99 @@ public sealed class RelayConfigurationValidatorTests
             Assert.DoesNotContain("secret-pw", f);
             Assert.DoesNotContain("sentinel-producer", f);
         });
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Unset_or_whitespace_password_token_provider_passes_the_default_hook(string? tokenProvider)
+    {
+        Set("Outboxes:0:Database:PasswordTokenProvider", tokenProvider);
+
+        Assert.Empty(Validate());
+    }
+
+    [Fact]
+    public void Password_token_provider_on_a_provider_without_override_fails()
+    {
+        Set("Outboxes:0:Database:PasswordTokenProvider", "CloudSql");
+
+        Assert.Equal(["Outboxes[Orders].Database.PasswordTokenProvider: provider 'PostgreSql' does not support PasswordTokenProvider"], Validate());
+    }
+
+    [Fact]
+    public async Task Password_token_provider_failure_carries_the_section_prefix_at_startup()
+    {
+        Set("Outboxes:0:Database:PasswordTokenProvider", "CloudSql");
+        var root = new ConfigurationBuilder()
+            .AddInMemoryCollection(settings.Select(kv => new KeyValuePair<string, string?>(RelayConfiguration.SectionName + ":" + kv.Key, kv.Value)))
+            .Build();
+        var validator = new RelayStartupValidator(
+            new RelayConfiguration(root.GetSection(RelayConfiguration.SectionName)),
+            [new FakeProvider("PostgreSql", AllModes)],
+            [factory],
+            [],
+            new ValidatedOutboxes(),
+            Options.Create(new HostOptions { ShutdownTimeout = TimeSpan.FromMinutes(1) }));
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(() => validator.StartingAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(["OutboxRelay.Outboxes[Orders].Database.PasswordTokenProvider: provider 'PostgreSql' does not support PasswordTokenProvider"], ex.Failures);
+    }
+
+    [Fact]
+    public void Database_hook_receives_the_outbox_path_and_resolved_connection_string()
+    {
+        var provider = new RecordingProvider();
+
+        Assert.Empty(Validate(provider));
+
+        var call = Assert.Single(provider.Calls);
+        Assert.Equal("Orders", call.Outbox);
+        Assert.Equal("Outboxes[Orders].Database", call.Path);
+        Assert.Equal(settings["ConnectionStrings:OrdersDb"], call.ConnectionString);
+    }
+
+    [Theory]
+    [InlineData("Outboxes:0:Database:Connection", null)]
+    [InlineData("ConnectionStrings:OrdersDb", "")]
+    public void Database_hook_receives_null_when_the_connection_string_is_unset_or_empty(string key, string? value)
+    {
+        Set(key, value);
+        var provider = new RecordingProvider();
+
+        Validate(provider);
+
+        Assert.Null(Assert.Single(provider.Calls).ConnectionString);
+    }
+
+    [Fact]
+    public void Database_hook_is_not_called_for_an_unregistered_provider()
+    {
+        Set("Outboxes:0:Database:Provider", "SqlServer");
+        var provider = new RecordingProvider();
+
+        Validate(provider);
+
+        Assert.Empty(provider.Calls);
+    }
+
+    private sealed class RecordingProvider : IOutboxStoreProvider
+    {
+        public List<(string? Outbox, string Path, string? ConnectionString)> Calls { get; } = [];
+
+        public string Name => "PostgreSql";
+
+        public IReadOnlySet<OrderingMode> SupportedModes { get; } = AllModes.ToHashSet();
+
+        public IOutboxStore CreateStore(OutboxOptions options) => throw new NotSupportedException();
+
+        public IReadOnlyList<string> ValidateDatabase(OutboxOptions outbox, string path, string? connectionString)
+        {
+            Calls.Add((outbox.Name, path, connectionString));
+            return [];
+        }
     }
 
     private sealed class FakeProvider(string name, IEnumerable<OrderingMode> modes) : IOutboxStoreProvider

@@ -17,4 +17,5 @@ public sealed class DatabaseOptions
     public string? Provider { get; set; }
     public string? Connection { get; set; }
     public string? Table { get; set; }
+    public string? PasswordTokenProvider { get; set; }
 }

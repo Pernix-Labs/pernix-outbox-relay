@@ -122,7 +122,21 @@ public sealed class RelayOptionsBinderTests
         Assert.DoesNotContain("sentinel-xyz", new RelayStartupValidationException(failures).Message);
     }
 
+    [Fact]
+    public void Database_password_token_provider_binds()
+    {
+        var options = Bind(new()
+        {
+            ["Outboxes:0:Name"] = "Orders",
+            ["Outboxes:0:Database:PasswordTokenProvider"] = "CloudSql",
+        });
+
+        Assert.Empty(options.BindingFailures);
+        Assert.Equal("CloudSql", options.Outboxes[0].Database!.PasswordTokenProvider);
+    }
+
     [Theory]
+    [InlineData("Outboxes:0:Database:PasswordTokenProviders", "Outboxes[Orders].Database: unknown setting 'PasswordTokenProviders'")]
     [InlineData("Outboxes:0:Ordering:OnPermanentFaliure", "Outboxes[Orders].Ordering: unknown setting 'OnPermanentFaliure'")]
     [InlineData("Outboxes:0:DeadLeter:Destination", "Outboxes[Orders]: unknown setting 'DeadLeter'")]
     [InlineData("Outboxes:0:Database:Tabel", "Outboxes[Orders].Database: unknown setting 'Tabel'")]
