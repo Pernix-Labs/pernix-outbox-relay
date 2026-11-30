@@ -74,6 +74,54 @@ public sealed class PostgreSqlOutboxStoreProviderTests
         Assert.Single(services.GetServices<IOutboxStoreProvider>());
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public void Unset_token_provider_skips_token_rules(string? tokenProvider)
+    {
+        var provider = TokenProvider();
+        var outbox = Outbox("Orders");
+        outbox.Database!.PasswordTokenProvider = tokenProvider;
+
+        var failures = provider.ValidateDatabase(outbox, "Outboxes[Orders].Database", "Host=10.0.0.5;Password=pw;SSL Mode=Disable;Trust Server Certificate=true");
+
+        Assert.Empty(failures);
+    }
+
+    [Fact]
+    public void Set_token_provider_runs_token_rules()
+    {
+        var provider = TokenProvider();
+        var outbox = Outbox("Orders");
+        outbox.Database!.PasswordTokenProvider = "gcp";
+
+        var failures = provider.ValidateDatabase(outbox, "Outboxes[Orders].Database", "Host=10.0.0.5;SSL Mode=Require");
+
+        Assert.Equal(
+            ["Outboxes[Orders].Database.Connection: SSL Mode must be VerifyCA or VerifyFull when PasswordTokenProvider is set and Host is not local"],
+            failures);
+    }
+
+    [Fact]
+    public void Configuration_only_constructor_knows_no_token_providers()
+    {
+        var provider = new PostgreSqlOutboxStoreProvider(new RelayConfiguration(new ConfigurationBuilder().Build()));
+        var outbox = Outbox("Orders");
+        outbox.Database!.PasswordTokenProvider = "gcp";
+
+        var failures = provider.ValidateDatabase(outbox, "Outboxes[Orders].Database", "Host=/cloudsql/p:r:i");
+
+        Assert.Equal(["Outboxes[Orders].Database.PasswordTokenProvider: token provider 'gcp' is not defined in TokenProviders"], failures);
+    }
+
+    private static PostgreSqlOutboxStoreProvider TokenProvider()
+    {
+        var relay = new RelayConfiguration(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["TokenProviders:gcp:Kind"] = "Fake" })
+            .Build());
+        return new PostgreSqlOutboxStoreProvider(relay, new TokenProviderSection(relay, [], TimeProvider.System));
+    }
+
     private static OutboxOptions Outbox(string name) => new()
     {
         Name = name,

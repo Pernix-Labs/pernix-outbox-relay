@@ -11,7 +11,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace Pernix.OutboxRelay.Outbox.PostgreSql;
 
-public sealed class PostgreSqlOutboxStoreProvider(RelayConfiguration configuration) : IOutboxStoreProvider
+public sealed class PostgreSqlOutboxStoreProvider : IOutboxStoreProvider
 {
     public const string ProviderName = "PostgreSql";
 
@@ -20,10 +20,38 @@ public sealed class PostgreSqlOutboxStoreProvider(RelayConfiguration configurati
 
     private readonly ConcurrentDictionary<TableIdentity, string> tableOwners = new();
     private readonly ConcurrentDictionary<LockKeyIdentity, string> lockKeyOwners = new();
+    private readonly RelayConfiguration configuration;
+    private readonly TokenProviderSection tokenProviders;
+
+    public PostgreSqlOutboxStoreProvider(RelayConfiguration configuration)
+        : this(configuration, new TokenProviderSection(configuration, [], TimeProvider.System))
+    {
+    }
+
+    public PostgreSqlOutboxStoreProvider(RelayConfiguration configuration, TokenProviderSection tokenProviders)
+    {
+        this.configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
+        this.tokenProviders = tokenProviders ?? throw new ArgumentNullException(nameof(tokenProviders));
+    }
 
     public string Name => ProviderName;
 
     public IReadOnlySet<OrderingMode> SupportedModes => Modes;
+
+    public IReadOnlyList<string> ValidateDatabase(OutboxOptions outbox, string path, string? connectionString)
+    {
+        ArgumentNullException.ThrowIfNull(outbox);
+
+        var tokenProvider = outbox.Database?.PasswordTokenProvider;
+        if (string.IsNullOrWhiteSpace(tokenProvider))
+        {
+            return [];
+        }
+
+        var failures = new List<string>();
+        PostgreSqlPasswordTokenValidator.Validate(path, tokenProvider, connectionString, tokenProviders, failures);
+        return failures;
+    }
 
     public IOutboxStore CreateStore(OutboxOptions options)
     {

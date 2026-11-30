@@ -86,6 +86,16 @@ public sealed class ProviderRegistrationTests
     }
 
     [Fact]
+    public void AddPostgreSqlOutbox_alone_registers_token_providers()
+    {
+        using var provider = WithRelayConfiguration().AddPostgreSqlOutbox().BuildServiceProvider();
+
+        var section = provider.GetRequiredService<TokenProviderSection>();
+        Assert.Same(section, Assert.Single(provider.GetServices<IRelaySectionValidator>()));
+        Assert.Same(section, TokenProvidersOf(provider.GetRequiredService<IOutboxStoreProvider>()));
+    }
+
+    [Fact]
     public void AddKafkaDestination_registers_factory_and_its_sections_as_validators()
     {
         using var provider = WithRelayConfiguration().AddLogging().AddKafkaDestination().BuildServiceProvider();
@@ -169,6 +179,9 @@ public sealed class ProviderRegistrationTests
 
     private static string[] Keys(IEnumerable<(Type Service, ServiceLifetime Lifetime)> graph) =>
         graph.Select(e => $"{e.Service.FullName}|{e.Lifetime}").Order(StringComparer.Ordinal).ToArray();
+
+    private static object? TokenProvidersOf(IOutboxStoreProvider store) =>
+        typeof(PostgreSqlOutboxStoreProvider).GetField("tokenProviders", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(store);
 
     private static object? ClustersOf(KafkaDestinationFactory factory) =>
         typeof(KafkaDestinationFactory).GetField("clusters", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(factory);

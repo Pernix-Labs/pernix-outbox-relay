@@ -1,4 +1,5 @@
 using Pernix.OutboxRelay.Core.Abstractions;
+using Pernix.OutboxRelay.Core.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -11,7 +12,9 @@ public static class PostgreSqlOutboxServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IOutboxStoreProvider, PostgreSqlOutboxStoreProvider>());
+        services.AddTokenProviders();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IOutboxStoreProvider, PostgreSqlOutboxStoreProvider>(
+            sp => new PostgreSqlOutboxStoreProvider(sp.GetRequiredService<RelayConfiguration>(), sp.GetRequiredService<TokenProviderSection>())));
         return services;
     }
 
