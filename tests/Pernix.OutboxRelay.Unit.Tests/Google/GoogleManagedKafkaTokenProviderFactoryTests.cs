@@ -103,10 +103,10 @@ public sealed class GoogleManagedKafkaTokenProviderFactoryTests
         var builder = Microsoft.Extensions.Hosting.Host.CreateEmptyApplicationBuilder(new());
         builder.AddGoogleCredentials().AddGoogleCredentials();
 
-        Assert.Single(services, d => d.ServiceType == typeof(ITokenProviderFactory));
+        Assert.Single(services, d => d.ServiceType == typeof(ITokenProviderFactory) && d.ImplementationFactory?.Method.ReturnType == typeof(GoogleManagedKafkaTokenProviderFactory));
         Assert.Single(services, d => d.ServiceType == typeof(TokenProviderSection));
         Assert.Single(services, d => d.ServiceType == typeof(IRelaySectionValidator));
-        Assert.Single(builder.Services, d => d.ServiceType == typeof(ITokenProviderFactory));
+        Assert.Single(builder.Services, d => d.ServiceType == typeof(ITokenProviderFactory) && d.ImplementationFactory?.Method.ReturnType == typeof(GoogleManagedKafkaTokenProviderFactory));
 
         using var provider = services.BuildServiceProvider();
         var section = provider.GetRequiredService<TokenProviderSection>();

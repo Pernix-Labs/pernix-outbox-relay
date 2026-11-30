@@ -14,6 +14,7 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
 
     private readonly string[] scopes;
     private readonly bool resolveAccountEmail;
+    private readonly bool requireOAuthAccessToken;
     private readonly TimeProvider time;
     private readonly ILogger logger;
     private readonly Func<CancellationToken, Task<GoogleCredential>> credentialFactory;
@@ -23,8 +24,9 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     private string? computeEmail;
     private int expiryFallbackLogged;
 
-    public ApplicationDefaultAccessTokenSource(IReadOnlyList<string>? scopes, bool resolveAccountEmail, TimeProvider time, ILogger logger)
-        : this(scopes, resolveAccountEmail, time, logger, GoogleCredential.GetApplicationDefaultAsync,
+    public ApplicationDefaultAccessTokenSource(
+        IReadOnlyList<string>? scopes, string defaultScope, bool resolveAccountEmail, bool requireOAuthAccessToken, TimeProvider time, ILogger logger)
+        : this(scopes, defaultScope, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
             MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")))
     {
     }
@@ -35,14 +37,18 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     // Test seam: ADC detection caches process-wide and may find a developer's gcloud file, so tests pass the credential directly.
     internal ApplicationDefaultAccessTokenSource(
         IReadOnlyList<string>? scopes,
+        string defaultScope,
         bool resolveAccountEmail,
+        bool requireOAuthAccessToken,
         TimeProvider time,
         ILogger logger,
         Func<CancellationToken, Task<GoogleCredential>> credentialFactory,
         Uri metadataEmailUrl)
     {
-        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [GoogleManagedKafkaOptions.DefaultScope];
+        ArgumentException.ThrowIfNullOrWhiteSpace(defaultScope);
+        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [defaultScope];
         this.resolveAccountEmail = resolveAccountEmail;
+        this.requireOAuthAccessToken = requireOAuthAccessToken;
         this.time = time ?? throw new ArgumentNullException(nameof(time));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         this.credentialFactory = credentialFactory ?? throw new ArgumentNullException(nameof(credentialFactory));
@@ -52,7 +58,7 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
 
     public async ValueTask<GoogleAccessToken> GetAsync(CancellationToken cancellationToken)
     {
-        credential ??= (await credentialFactory(cancellationToken).ConfigureAwait(false)).CreateScoped(scopes);
+        credential ??= Scoped(await credentialFactory(cancellationToken).ConfigureAwait(false));
         var underlying = credential.UnderlyingCredential;
         var credentialType = underlying.GetType().Name;
 
@@ -63,6 +69,16 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     }
 
     public void Dispose() => metadata.Dispose();
+
+    // With requireOAuthAccessToken a key-file service account exchanges its key at the token endpoint instead of
+    // signing its own JWT, so the caller always gets an OAuth access token. Other credential types already do.
+    private GoogleCredential Scoped(GoogleCredential found)
+    {
+        var scoped = found.CreateScoped(scopes);
+        return requireOAuthAccessToken && scoped.UnderlyingCredential is ServiceAccountCredential { UseJwtAccessWithScopes: true } account
+            ? GoogleCredential.FromServiceAccountCredential(account.WithUseJwtAccessWithScopes(false))
+            : scoped;
+    }
 
     // ServiceCredential covers compute, OAuth service account, impersonated and external account credentials.
     // The expiry counts only when Token holds the access token just returned. A self-signed JWT never sets Token.
