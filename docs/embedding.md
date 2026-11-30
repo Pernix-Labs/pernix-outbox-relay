@@ -9,6 +9,7 @@ dotnet add package Pernix.OutboxRelay.Hosting
 dotnet add package Pernix.OutboxRelay.Outbox.PostgreSql
 dotnet add package Pernix.OutboxRelay.Destination.Kafka
 dotnet add package Pernix.OutboxRelay.Destination.Http
+dotnet add package Pernix.OutboxRelay.Credentials.Google
 ```
 
 | Package | Reference when |
@@ -17,10 +18,13 @@ dotnet add package Pernix.OutboxRelay.Destination.Http
 | `Pernix.OutboxRelay.Outbox.PostgreSql` | An outbox uses `Database.Provider` `PostgreSql`. |
 | `Pernix.OutboxRelay.Destination.Kafka` | A destination uses `Transport` `Kafka`. |
 | `Pernix.OutboxRelay.Destination.Http` | A destination uses `Transport` `Http`. Depends on Core only, no native assets. |
+| `Pernix.OutboxRelay.Credentials.Google` | A token provider uses `Kind` `GoogleManagedKafka` (GCP Managed Kafka over OAUTHBEARER). Depends on Core and `Google.Apis.Auth`. |
 
 `Pernix.OutboxRelay.Hosting` targets `net10.0` and needs the ASP.NET Core shared framework (`Microsoft.AspNetCore.App`). It declares that framework reference itself, so a project on `Microsoft.NET.Sdk` gets it on restore. It references no outbox provider and no destination. Use the same version for every `Pernix.OutboxRelay.*` relay package. Relay packages and image share one version per `relay/vX.Y.Z` tag ([ADR 0013](adr/0013-adopt-pernix-ci-and-tag-only-versions.md)).
 
 Only `Pernix.OutboxRelay.Destination.Kafka` brings the native `librdkafka` assets. It pins `Nanov.Kafka` `[2.16.0.3]` (with `Confluent.Kafka` 2.16.0), so a host that references it together with other `Confluent.Kafka` or `Nanov.Kafka` versions gets NU1605 or NU1107 restore errors until it aligns its versions. A host without the Kafka destination carries neither.
+
+Only `Pernix.OutboxRelay.Credentials.Google` brings `Google.Apis.Auth` (with `Google.Apis.Core` and `Newtonsoft.Json`). A host without it carries none of them.
 
 ## 2. Register
 
@@ -48,14 +52,18 @@ The chain exists on `IHostApplicationBuilder` and on `IServiceCollection` (`buil
 
 - `AddPostgreSqlOutbox()` registers the PostgreSQL outbox provider (`Database.Provider` `PostgreSql`).
 - `AddKafkaDestination()` registers the Kafka destination (`Transport` `Kafka`) and binds and validates `OutboxRelay:KafkaClusters`.
+- `AddKafkaDestination()` also binds and validates `OutboxRelay:KafkaCredentials` and each cluster's `Security` ([Kafka security](configuration.md#kafka-security)).
 - `AddHttpDestination()` registers the Http destination (`Transport` `Http`) and binds and validates `OutboxRelay:HttpCredentials`. It takes an optional `Action<HttpDestinationBuilder>` for [hooks](#http-hooks).
+- `AddGoogleCredentials()` registers the token provider kind `GoogleManagedKafka` ([Token providers](configuration.md#token-providers)).
+
+`OutboxRelay:TokenProviders` belongs to Core: `AddOutboxRelay()`, `AddKafkaDestination()` and `AddGoogleCredentials()` each register it, once. A token provider kind that is not registered fails startup with `OutboxRelay.TokenProviders[<name>].Kind: token provider kind '<kind>' is not registered`.
 
 A configured provider or transport that is not registered fails startup in the configuration stage, before any database or broker call:
 
 - `OutboxRelay.Outboxes[<name>].Database.Provider: provider '<value>' is not registered`
 - `OutboxRelay.Destinations[<name>].Transport: transport '<value>' is not registered`
 
-Call `AddOutboxRelay` once per service collection. A second call throws `InvalidOperationException` and registers nothing. A repeat `AddPostgreSqlOutbox()`, `AddKafkaDestination()` or `AddHttpDestination()` call is a no-op.
+Call `AddOutboxRelay` once per service collection. A second call throws `InvalidOperationException` and registers nothing. A repeat `AddPostgreSqlOutbox()`, `AddKafkaDestination()`, `AddHttpDestination()` or `AddGoogleCredentials()` call is a no-op.
 
 ### Http hooks
 
@@ -91,6 +99,71 @@ public interface IHttpResponseClassifier
 - **Failures.** A hook that throws becomes a destination fault naming the exception type and hook, for example `InvalidOperationException in request mapper 'ledger-envelope'`. The exception message is not recorded.
 - **Registration.** A name configured but not registered fails startup in the configuration stage. Registering one name twice with the same type is a no-op, with another type it throws `InvalidOperationException`.
 - **Cost and trust.** Hook code is host code: the relay does not check a URL the mapper sets, and a mapper that replaces the body allocates per send.
+
+### Token providers
+
+GCP Managed Kafka with the Cloud Run, GKE or Compute Engine service account:
+
+```csharp
+using Pernix.OutboxRelay.Credentials.Google;
+
+builder.AddOutboxRelay().AddPostgreSqlOutbox().AddKafkaDestination().AddGoogleCredentials();
+```
+
+The configuration names the kind in `OutboxRelay:TokenProviders` and the entry in the cluster's `Security.Sasl.TokenProvider`, see [Kafka security](configuration.md#kafka-security). The identity needs `roles/managedkafka.client`.
+
+A custom kind implements `ITokenProviderFactory` (namespace `Pernix.OutboxRelay.Core.Abstractions`) and registers it as an enumerable singleton:
+
+```csharp
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Pernix.OutboxRelay.Core.Abstractions;
+using Pernix.OutboxRelay.Core.Configuration;
+
+public sealed class VaultTokenProviderFactory : ITokenProviderFactory
+{
+    public string Kind => "Vault";
+
+    // settings = OutboxRelay:TokenProviders:<name>:Vault, which may not exist. path = "TokenProviders[<name>].Vault".
+    public IReadOnlyList<string> Validate(IConfigurationSection settings, string path)
+    {
+        var failures = new List<string>();
+        var options = RelayOptionsBinder.BindSection<VaultTokenOptions>(settings, path, failures);
+        if (string.IsNullOrWhiteSpace(options.Role))
+        {
+            failures.Add($"{path}.Role: required");
+        }
+
+        return failures;
+    }
+
+    // Called only after Validate returned no failures, and only for an entry a consumer names. No network I/O here.
+    public ITokenProvider Create(string name, IConfigurationSection settings) =>
+        new VaultTokenProvider(RelayOptionsBinder.BindSection<VaultTokenOptions>(settings, string.Empty, []));
+}
+
+public sealed class VaultTokenProvider(VaultTokenOptions options) : ITokenProvider
+{
+    public async ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken)
+    {
+        // FetchFromVaultAsync stands for your own client call.
+        var (token, expiresAt) = await FetchFromVaultAsync(options.Role!, cancellationToken);
+        return new AccessToken(token, expiresAt, Principal: options.Role);
+    }
+}
+
+builder.Services.AddTokenProviders();
+builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ITokenProviderFactory, VaultTokenProviderFactory>());
+```
+
+Rules for a kind:
+
+- **`Kind`** is unique across registered factories. Two factories with one `Kind` throw `InvalidOperationException` when the section is built.
+- **`Validate`** returns failure texts that start with `path` and never contain a setting value that may be secret. The relay prefixes `OutboxRelay.`. It runs for every entry at startup, used or not.
+- **`Create`** does no I/O. The relay wraps the provider in its cache, so `GetTokenAsync` only fetches: one fetch at a time per entry, a new fetch when less than 5 minutes (or half the lifetime) remain.
+- **`AccessToken`.** `Value` is the token string the consumer sends (for Kafka, the OAUTHBEARER token). `ExpiresAt` is absolute. A token already inside the refresh margin counts as a failure. `Principal` is the identity name, or `null` to fall back to the entry name.
+- **Failures** throw. Logs carry only the exception type and its socket error or HTTP status, never the message, so a message that echoes a token does not leak. Keep messages secret-free anyway.
+- **Disposal.** A provider that implements `IDisposable` or `IAsyncDisposable` is disposed with the host.
 
 ## 3. Map health endpoints (opt-in)
 

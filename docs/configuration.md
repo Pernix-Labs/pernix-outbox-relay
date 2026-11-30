@@ -29,7 +29,9 @@ An unreachable OTLP collector does not affect startup.
 All relay settings live under the `OutboxRelay` section, bound once at startup from the configuration chain above. The image and a host that embeds `Pernix.OutboxRelay.Hosting` read the same section, so the settings copy across unchanged. `HostOptions`, `Kestrel` and `Logging` stay at the root.
 
 - `OutboxRelay:ConnectionStrings`: name → connection string.
-- `OutboxRelay:KafkaClusters`: name → `BootstrapServers` plus `Producer` (librdkafka producer properties).
+- `OutboxRelay:KafkaClusters`: name → `BootstrapServers`, `Producer` (librdkafka producer properties) and `Security`, see [Kafka security](#kafka-security).
+- `OutboxRelay:KafkaCredentials`: name → SASL username and password for Kafka clusters, see [`KafkaCredentials`](#kafkacredentials).
+- `OutboxRelay:TokenProviders`: name → bearer token source, see [Token providers](#token-providers).
 - `OutboxRelay:Destinations[]`: where an outbox delivers. This build registers transports `Kafka` (cluster, and topic or routes) and `Http` (URL or routes, see [Http](#http)).
 - `OutboxRelay:HttpCredentials`: name → secrets for `Http` destinations, see [`HttpCredentials`](#httpcredentials).
 - `OutboxRelay:Outboxes[]`: one entry per outbox table.
@@ -95,7 +97,7 @@ Example, the design page § Configuration example reduced to one `Kafka` destina
 | Setting | Default | Rule |
 |---|---|---|
 | `OutboxRelay.ConnectionStrings.<name>` | none | Must exist and be non-empty when a `Database.Connection` names it. A root `ConnectionStrings.<name>` does not satisfy it. |
-| `OutboxRelay.KafkaClusters.<name>` | none | Must exist when a `Kafka.Cluster` names it. `Producer` entries pass to librdkafka unchecked by the relay. A property librdkafka rejects fails startup, see [Startup validation](#startup-validation). |
+| `OutboxRelay.KafkaClusters.<name>` | none | Must exist when a `Kafka.Cluster` names it. `Producer` entries pass to librdkafka unchecked by the relay, except that a cluster with `Security` refuses the keys `Security` owns ([Kafka security](#kafka-security)). A property librdkafka rejects fails startup, see [Startup validation](#startup-validation). |
 | `OutboxRelay.Destinations[].Name` | required | Unique. |
 | `OutboxRelay.Destinations[].Transport` | required | A registered transport: `Kafka`, which requires `Pernix.OutboxRelay.Destination.Kafka` registered (`AddKafkaDestination`), or `Http`, which requires `Pernix.OutboxRelay.Destination.Http` registered (`AddHttpDestination`). The image registers both. Any other value is refused. |
 | `OutboxRelay.Destinations[].Kafka.Cluster` | required for `Kafka` | Names an `OutboxRelay.KafkaClusters` entry. A `Kafka` destination accepts only `Name`, `Transport` and `Kafka`. Any other block is an unknown setting. |
@@ -207,7 +209,7 @@ Messages name setting paths, outbox, destination, connection and cluster names, 
 
 ## Kafka
 
-- **Security.** v1 supports `PLAINTEXT` only. MSK IAM and SASL are not supported. The relay does not check `security.protocol`.
+- **Security.** `Security` on a cluster sets the protocol, SASL mechanism and TLS trust: `Plaintext`, `Ssl`, `SaslPlaintext` or `SaslSsl`, with `Plain`, `ScramSha256`, `ScramSha512` or `OAuthBearer`. See [Kafka security](#kafka-security). Without `Security` the relay sets no security key and does not check `security.protocol`. MSK IAM, Kerberos and mTLS through `Security` are not supported.
 - **Client.** The send path uses `Nanov.Kafka` (raw producer), the admin client (topic describe) uses stock `Confluent.Kafka`. Both run over one bundled librdkafka 2.16.0. The version is logged at every start as `KafkaClientLoaded` (event 200).
 - **One producer per outbox and destination.** No producer is shared between outboxes. It is built on the first send of a leadership term. On lock loss it is disposed without flushing, so messages still queued in the client are discarded and cannot land after the next leader's messages. On a `Routes` destination the one producer serves every mapped topic: each record goes to the topic mapped for its route.
 
@@ -215,7 +217,8 @@ Producer configuration, in merge order, last wins:
 
 1. Every `OutboxRelay.KafkaClusters.<name>.Producer` entry, unchanged, except that a librdkafka alias of a forced property or of `bootstrap.servers` is renamed to the canonical key.
 2. `bootstrap.servers` = `OutboxRelay.KafkaClusters.<name>.BootstrapServers`.
-3. Forced per `Ordering.Mode` of the outbox. The dead-letter producer gets the same set as the outbox's own producer.
+3. The cluster's `Security` keys ([Kafka security](#kafka-security)), when `Security` is set.
+4. Forced per `Ordering.Mode` of the outbox. The dead-letter producer gets the same set as the outbox's own producer.
 
 | Property | Alias rewritten to it | `None` | `PerKey` | `Strict` | Why |
 |---|---|---|---|---|---|
@@ -227,7 +230,7 @@ Producer configuration, in merge order, last wins:
 | `dotnet.producer.delivery.report.fields` | | `status` | `status` | `status` | No effect on the `Nanov.Kafka` raw send path. Its report is a view over the native message, and the relay reads only error, status and opaque. Kept in the forced set. |
 | `dotnet.producer.enable.delivery.reports` | | `true` | `true` | `true` | The delivery report is the only delivery signal. Without it sends never complete. |
 
-A `Producer` entry for `bootstrap.servers` or any forced property, or for one of the four aliases the relay rewrites (`metadata.broker.list` to `bootstrap.servers`, `request.required.acks` to `acks`, `queue.buffering.max.ms` to `linger.ms`, `delivery.timeout.ms` to `message.timeout.ms`), is overridden without a warning. For example `delivery.timeout.ms: 120000` still times `None` sends out at 30 s. The admin client that describes topics gets the `Producer` entries except `dotnet.producer.*` keys, with the four aliases rewritten, plus `bootstrap.servers`. The relay does not apply its forced values to the admin client.
+A `Producer` entry for `bootstrap.servers` or any forced property, or for one of the four aliases the relay rewrites (`metadata.broker.list` to `bootstrap.servers`, `request.required.acks` to `acks`, `queue.buffering.max.ms` to `linger.ms`, `delivery.timeout.ms` to `message.timeout.ms`), is overridden without a warning. For example `delivery.timeout.ms: 120000` still times `None` sends out at 30 s. The admin client that describes topics gets the `Producer` entries except `dotnet.producer.*` keys, with the four aliases rewritten, plus `bootstrap.servers` and the `Security` keys. The relay does not apply its forced values to the admin client. Dead-letter producers get the same `Security` keys as the outbox's own producer.
 
 Pre-send checks:
 
@@ -236,7 +239,181 @@ Both checks use the configuration of the record's own topic: the `Topic`, or on 
 - **Size.** The relay computes an upper bound of the encoded record (key, value, header names and values, record and batch overhead) and refuses the record when it exceeds the smaller of the topic's `max.message.bytes` and the producer's `message.max.bytes` (default `1000000`). The check ignores compression, so with `compression.type` set a record that would fit compressed is still refused.
 - **Compacted topics.** A null key is refused when `cleanup.policy` contains `compact`.
 
-Kafka client errors and librdkafka log lines go to the relay log (`KafkaClientLog`, event 201, `KafkaClientError`, event 202). The relay never logs producer configuration, keys, payloads or header values. librdkafka debug lines are logged at `Debug`, and the default `Logging:LogLevel:Default` is `Information`, so a domain that sets the `debug` producer property sees that output only after it also sets `Logging:LogLevel:Pernix.OutboxRelay.Destination.Kafka` to `Debug`. The relay does not redact that output. That choice is the domain's.
+Kafka client errors and librdkafka log lines go to the relay log (`KafkaClientLog`, event 201, `KafkaClientError`, event 202). A failed OAUTHBEARER token refresh logs `KafkaTokenRefreshFailed` (event 205). The relay never logs producer configuration, keys, payloads, header values, `Password` values, tokens or `CaFile` contents. librdkafka debug lines are logged at `Debug`, and the default `Logging:LogLevel:Default` is `Information`, so a domain that sets the `debug` producer property sees that output only after it also sets `Logging:LogLevel:Pernix.OutboxRelay.Destination.Kafka` to `Debug`. The relay does not redact that output. That holds for SASL too: `debug` contexts such as `security` or `all` can print SASL and TLS handshake details. That choice and its output are the domain's.
+
+| Event | Name | Level | When |
+|---|---|---|---|
+| 200 | `KafkaClientLoaded` | Information | Every start, with the librdkafka version. |
+| 201 | `KafkaClientLog` | per librdkafka level | A librdkafka log line. |
+| 202 | `KafkaClientError` | Warning | A librdkafka client error, including authentication and TLS handshake failures, with librdkafka's reason. |
+| 203 | `KafkaProducerFatal` | Error | A producer failed fatally. It is rebuilt before the next send. |
+| 204 | `KafkaProducerRebuilt` | Information | The producer was rebuilt after a fatal error. |
+| 205 | `KafkaTokenRefreshFailed` | Warning | An OAUTHBEARER token fetch failed: cluster, token provider, exception type and socket error or HTTP status. Never the exception message or a token. |
+
+### Kafka security
+
+`OutboxRelay.KafkaClusters.<name>.Security` sets how the relay's producers and admin client authenticate to the cluster. Every key is checked at startup in the configuration stage, for every cluster, used or not.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `Security.Protocol` | required when `Security` is set | `Plaintext`, `Ssl`, `SaslPlaintext` or `SaslSsl`. |
+| `Security.Sasl.Mechanism` | none | Required with `SaslPlaintext` and `SaslSsl`. `Plain`, `ScramSha256`, `ScramSha512` or `OAuthBearer`. `Sasl` is refused with `Plaintext` and `Ssl`. |
+| `Security.Sasl.TokenProvider` | none | Required with `OAuthBearer`, refused with any other mechanism. Names an [`OutboxRelay.TokenProviders`](#token-providers) entry. |
+| `Security.Sasl.Credential` | none | Required with `Plain`, `ScramSha256` and `ScramSha512`, refused with `OAuthBearer`. Names an [`OutboxRelay.KafkaCredentials`](#kafkacredentials) entry that has `Username` and `Password`. |
+| `Security.Tls.CaFile` | none | PEM file of the CA certificates that sign the broker certificate. Must exist and be readable at startup. Unset: the system CA store. `Tls` is refused with `Plaintext` and `SaslPlaintext`. |
+
+Mapping to librdkafka keys, applied to every producer (dead-letter producers included) and to the admin client:
+
+| Config | librdkafka keys |
+|---|---|
+| `Protocol` | `security.protocol` = `plaintext`, `ssl`, `sasl_plaintext` or `sasl_ssl` |
+| `Mechanism` | `sasl.mechanism` = `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512` or `OAUTHBEARER` |
+| `Plain` or `Scram*` with `Credential` | `sasl.username`, `sasl.password` from `KafkaCredentials` |
+| `OAuthBearer` | `sasl.oauthbearer.method=default`, `enable.sasl.oauthbearer.unsecure.jwt=false`, plus the relay's token refresh handler |
+| `Ssl`, `SaslSsl` | `enable.ssl.certificate.verification=true`, `ssl.endpoint.identification.algorithm=https` |
+| `Ssl`, `SaslSsl`, `CaFile` unset | `ssl.ca.location=probe` (librdkafka searches the standard system CA paths) |
+| `Ssl`, `SaslSsl`, `CaFile` set | `ssl.ca.location=<CaFile>` |
+| `Security` absent | nothing |
+
+No setting turns certificate or hostname verification off. The image ships the system CA bundle at `/etc/ssl/certs/ca-certificates.crt`, and its build fails without it.
+
+**Owned keys.** With `Security` set, a `Producer` entry for one of these keys fails startup with `OutboxRelay.KafkaClusters[<name>].Producer.<key>: set by Security; remove it`. The value is not echoed. Without `Security` they pass through as before.
+
+`security.protocol`, `sasl.mechanism`, `sasl.mechanisms`, `sasl.username`, `sasl.password`, every `sasl.oauthbearer.*` key (including `sasl.oauthbearer.config`, `.method`, `.client.id`, `.client.secret`, `.scope`, `.token.endpoint.url` and `.extensions`), `enable.sasl.oauthbearer.unsecure.jwt`, `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification`, `ssl.endpoint.identification.algorithm`.
+
+Not owned, so they still pass through: `ssl.certificate.*`, `ssl.key.*`, `ssl.keystore.*`, `ssl.cipher.suites`, `ssl.curves.list`, `sasl.kerberos.*` and every other key.
+
+**Startup failures**, each under `OutboxRelay.KafkaClusters[<name>].Security`:
+
+- `.Protocol: required`
+- `.Sasl.Mechanism: required when Protocol is <protocol>`
+- `.Sasl: not allowed when Protocol is <protocol>`
+- `.Tls: not allowed when Protocol is <protocol>`
+- `.Tls.CaFile: file does not exist or cannot be read`
+- `.Sasl.TokenProvider: required when Mechanism is OAuthBearer`
+- `.Sasl.TokenProvider: token provider '<name>' is not defined in TokenProviders`
+- `.Sasl.TokenProvider: only allowed when Mechanism is OAuthBearer`
+- `.Sasl.Credential: required when Mechanism is <mechanism>`
+- `.Sasl.Credential: credential '<name>' is not defined in KafkaCredentials`
+- `.Sasl.Credential: credential '<name>' has no Username` or `has no Password`
+- `.Sasl.Credential: not allowed when Mechanism is OAuthBearer`
+
+Names of token providers and credentials are echoed. `Password` values, `Producer` values and `CaFile` contents never are. A CA file librdkafka cannot parse fails the destination stage as `invalid producer configuration for cluster '<cluster>'`.
+
+**OAUTHBEARER refresh.** librdkafka asks for a token when a client starts and again before the current one expires. The relay answers from the named token provider's cache. A cached, fresh token is handed over at once on librdkafka's thread. Otherwise the fetch runs on the thread pool and librdkafka's thread never waits for it. One cache per `TokenProviders` name serves every cluster, producer, dead-letter producer and admin client that names it. The cache refreshes a token when less than 5 minutes, or half its lifetime if shorter, remain. The token's principal comes from the provider, or is the provider's name when it reports none.
+
+**Refresh failure.** The relay reports the failure to librdkafka and logs `KafkaTokenRefreshFailed` (event 205) with the cluster, the token provider and the exception type with its socket error or HTTP status, for example `HttpRequestException: ConnectionRefused`. librdkafka retries the refresh. A failure is not cached: the next refresh fetches again. While the client has no valid token:
+
+- At startup the topic describe fails with `describe timed out`, and event 205 above it names the cause.
+- At run time sends wait in the client as during a broker outage. `None` sends time out at 30 s and the outbox pauses. `PerKey` and `Strict` sends wait. No row is lost.
+- The next successful refresh lets librdkafka reconnect. No producer rebuild and no restart.
+
+A broker that rejects a valid-looking token (wrong format, missing role) shows as `KafkaClientError` (event 202) with librdkafka's authentication reason, not as 205.
+
+GCP Managed Kafka, port `9092`, SASL over TLS with OAUTHBEARER and the `GoogleManagedKafka` token provider ([Token providers](#token-providers)). Cloud Run deployment: [runbook, Cloud Run + GCP Managed Kafka](runbook.md#2e-cloud-run--gcp-managed-kafka).
+
+```json
+{
+  "OutboxRelay": {
+    "TokenProviders": {
+      "Gcp": { "Kind": "GoogleManagedKafka" }
+    },
+    "KafkaClusters": {
+      "Main": {
+        "BootstrapServers": "bootstrap.<cluster-id>.<region>.managedkafka.<project>.cloud.goog:9092",
+        "Security": {
+          "Protocol": "SaslSsl",
+          "Sasl": { "Mechanism": "OAuthBearer", "TokenProvider": "Gcp" }
+        }
+      }
+    }
+  }
+}
+```
+
+SCRAM with a private CA:
+
+```json
+{
+  "OutboxRelay": {
+    "KafkaCredentials": {
+      "Aiven": { "Username": "relay", "Password": "<from secret>" }
+    },
+    "KafkaClusters": {
+      "Other": {
+        "BootstrapServers": "kafka.example:9093",
+        "Security": {
+          "Protocol": "SaslSsl",
+          "Sasl": { "Mechanism": "ScramSha512", "Credential": "Aiven" },
+          "Tls": { "CaFile": "/etc/relay/kafka-ca.pem" }
+        }
+      }
+    }
+  }
+}
+```
+
+### `KafkaCredentials`
+
+`OutboxRelay:KafkaCredentials:<name>` holds SASL secrets apart from clusters, for `Plain`, `ScramSha256` and `ScramSha512`. Fields: `Username`, `Password`. Unknown fields are refused. Names are case-insensitive. Startup failures name the path, never a value. Set the password from a secret store or environment variable, never in a committed file:
+
+```sh
+OutboxRelay__KafkaCredentials__Aiven__Username=relay
+OutboxRelay__KafkaCredentials__Aiven__Password=<from secret>
+```
+
+## Token providers
+
+`OutboxRelay:TokenProviders:<name>` defines a bearer token source. Kafka `Security.Sasl.TokenProvider` names one. The section belongs to Core, so other consumers can name the same entry later. Each entry has `Kind` and one block named exactly like the `Kind` value with that kind's settings:
+
+```json
+{
+  "OutboxRelay": {
+    "TokenProviders": {
+      "Gcp": {
+        "Kind": "GoogleManagedKafka",
+        "GoogleManagedKafka": { "Principal": "outbox-relay@<project>.iam.gserviceaccount.com" }
+      }
+    }
+  }
+}
+```
+
+| Setting | Default | Rule |
+|---|---|---|
+| `TokenProviders.<name>.Kind` | required | A registered kind. The image registers `GoogleManagedKafka`. |
+| `TokenProviders.<name>.<Kind>` | none | The kind's settings. Optional when the kind needs none. The block name and `Kind` are case-insensitive. Any other key in the entry is refused. |
+
+Startup failures, configuration stage:
+
+- `OutboxRelay.TokenProviders[<name>].Kind: required`
+- `OutboxRelay.TokenProviders[<name>].Kind: token provider kind '<kind>' is not registered`
+- `OutboxRelay.TokenProviders[<name>]: unknown setting '<key>'`
+- the kind's own failures under `OutboxRelay.TokenProviders[<name>].<Kind>`.
+
+An entry no cluster names is validated but never created, so it fetches nothing. Each named entry has one cache per process, shared by every client that names it. No token is fetched in the configuration stage. The first fetch happens when a Kafka client first asks for a token, which is the topic describe in the destination stage.
+
+### `GoogleManagedKafka`
+
+Package `Pernix.OutboxRelay.Credentials.Google`, registered with `AddGoogleCredentials()`. The image registers it. It takes an access token from Google Application Default Credentials (ADC) and wraps it in the OAUTHBEARER token format GCP Managed Service for Apache Kafka expects. On Cloud Run, GKE and Compute Engine ADC is the attached service account, read from the metadata server. Elsewhere it is `GOOGLE_APPLICATION_CREDENTIALS` or the gcloud user login.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `GoogleManagedKafka.Principal` | the ADC account email | Non-empty when set. The Kafka principal (`sub`) in the token. Set it when ADC cannot report an email: gcloud user login and external account (workload identity federation) credentials. |
+| `GoogleManagedKafka.Scopes` | `["https://www.googleapis.com/auth/cloud-platform"]` | Each entry an absolute `https` URI. |
+
+Failures: `...GoogleManagedKafka.Principal: must not be empty`, `...GoogleManagedKafka.Scopes[<i>]: must be an absolute https URI`, and `unknown setting` for any other key.
+
+**IAM.** The identity needs `roles/managedkafka.client` on the project or the cluster. Without it the broker rejects the token (event 202).
+
+The token's expiry is the access token's expiry. A credential that reports no expiry gets 5 minutes (event 401, Debug), so the relay refreshes often but safely. With no ADC, or no principal for the credential and no `Principal` setting, each refresh fails with event 205 naming `InvalidOperationException`.
+
+| Event | Name | Level | When |
+|---|---|---|---|
+| 400 | `GoogleTokenProviderReady` | Information | Once per token provider, on its first successful fetch: credential type and principal (an email, not a secret). Shows which identity the relay actually uses. |
+| 401 | `GoogleTokenExpiryUnknown` | Debug | The credential reports no access token expiry. The 5 minute fallback applies. |
+
+Access tokens, the wrapped token and Google error responses are never logged.
 
 ## Http
 
