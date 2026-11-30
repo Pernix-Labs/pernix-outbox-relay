@@ -33,6 +33,7 @@ All relay settings live under the `OutboxRelay` section, bound once at startup f
 - `OutboxRelay:Destinations[]`: where an outbox delivers. This build registers transports `Kafka` (cluster, and topic or routes) and `Http` (URL or routes, see [Http](#http)).
 - `OutboxRelay:HttpCredentials`: name → secrets for `Http` destinations, see [`HttpCredentials`](#httpcredentials).
 - `OutboxRelay:Outboxes[]`: one entry per outbox table.
+- `OutboxRelay:StopBudget`: the leader stop budget, see [Graceful stop](delivery.md#graceful-stop).
 
 The relay reads connection strings only from `OutboxRelay:ConnectionStrings`. A root `ConnectionStrings` entry is never used as a fallback.
 
@@ -113,6 +114,7 @@ Example, the design page § Configuration example reduced to one `Kafka` destina
 | `OutboxRelay.Outboxes[].DeadLetter.Destination` | none (off) | Absent or empty = dead-lettering off. Names an `OutboxRelay.Destinations[]` entry other than the outbox's own destination. |
 | `OutboxRelay.Outboxes[].Ordering.Mode` | required | `None`, `PerKey` or `Strict`. Must be in the provider's supported modes (`PostgreSql`: all three). See [Delivery (`PerKey` and `Strict`)](delivery.md#delivery-perkey-and-strict). |
 | `OutboxRelay.Outboxes[].Ordering.OnPermanentFailure` | `Continue` | `Continue` or `Block`. `Block` is refused with `Mode` `None`: `OutboxRelay.Outboxes[<name>].Ordering.OnPermanentFailure: Block is not allowed when Ordering.Mode is None`. See [Block](delivery.md#block). |
+| `OutboxRelay.StopBudget` | `00:00:27` | `TimeSpan` (`hh:mm:ss`), at least `00:00:04`. Env var `OutboxRelay__StopBudget`. Bounds the whole leader stop, phase deadlines derive from it, see [Graceful stop](delivery.md#graceful-stop). `HostOptions:ShutdownTimeout` must be at least `StopBudget` + 1 s. Read once at startup. Takes no child keys. |
 
 A `Kafka` destination with `Routes` instead of `Topic`. Rows with route `alerts` go to `risk.alerts`, rows with route `audit` go to `risk.audit`:
 
@@ -150,6 +152,11 @@ A `DeadLetter.Destination` that names no `OutboxRelay.Destinations[]` entry fail
 Before Kestrel listens and before any worker starts, the relay checks the configuration against the rules above, then checks every outbox table in its database, then checks every configured destination, then checks the bounds and routes each outbox's destinations declare. Any failure logs one `StartupFailed` entry and exits `1`. The entry lists the failures of the first stage that failed: every configuration failure, or every table and database failure, or every destination failure, or every bounds and routes failure, so a fix can surface the next group on the following start. The generic host also logs its own start-failure entry for the same exception. Expect `CrashLoopBackOff`.
 
 Every failure of a relay setting starts with `OutboxRelay.`, the section it came from. A `HostOptions.ShutdownTimeout` failure is not a relay setting and has no prefix. A missing connection string reads `OutboxRelay.Outboxes[<outbox>].Database.Connection: connection string '<name>' is not defined or empty in OutboxRelay.ConnectionStrings`.
+
+Stop budget failures:
+
+- `OutboxRelay.StopBudget: must be at least 00:00:04` for a value below the minimum, zero or negative.
+- `HostOptions.ShutdownTimeout: must be at least <StopBudget + 1 s> to cover the <StopBudget> s stop budget`, for example `HostOptions.ShutdownTimeout: must be at least 00:00:09 to cover the 8 s stop budget`. With the default budget the text is `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget`. Not reported when `StopBudget` itself fails.
 
 Configuration failures of a `Kafka` destination's `Topic` and `Routes`:
 

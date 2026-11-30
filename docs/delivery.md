@@ -90,9 +90,30 @@ Kafka dead letters get the same pre-send size check as other sends, against the 
 
 ### Graceful stop
 
-On SIGTERM the leader stops reading and starting sends, dead letters included, and waits up to 20 s for sends in flight, committing outcomes as results arrive. Rows left needing a dead letter stay untouched (`DeadLetterDeferredByStop`, event 121). A pause does not delay stop. At 20 s remaining sends are abandoned (`DeliveryStopAbandoned`, event 114) and their rows stay in the table. Remaining commits and the dispose of both producers (no flush, unsent messages discarded) run until 25 s. Commits not done by then are abandoned (`DeliveryStopCommitIncomplete`, event 115). The session closes by 27 s, or is abandoned and logged `LeadershipReleasePending`. Every deadline counts from the stop signal. The same budget applies to every `Ordering.Mode`. A `PerKey` or `Strict` leader sends no queued row after the stop signal.
+`OutboxRelay:StopBudget` bounds the whole leader stop: a `TimeSpan`, default `00:00:27`, minimum `00:00:04` ([Outbox configuration](configuration.md#outbox-configuration)). Every deadline counts from T0, the moment the host signals `ApplicationStopping` (SIGTERM in the image). The relay starts its stop there, concurrently with the host's other hosted services, not when its own `StopAsync` runs.
 
-`HostOptions:ShutdownTimeout` defaults to `00:00:28` and must be at least `00:00:28`, the 27 s stop budget plus 1 s for host teardown. A lower value fails startup with `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget`. Set the pod `terminationGracePeriodSeconds` to at least `30`.
+Three deadlines derive from the budget by one rule: drain = budget × 20/27, final = budget × 25/27, close = budget. The default budget reproduces 20, 25 and 27 s exactly. There is no per-phase setting. A phase ends early when its work is done.
+
+| Budget | Drain | Final | Close | Minimum `HostOptions:ShutdownTimeout` |
+|---|---|---|---|---|
+| 27 s (default) | 20 s | 25 s | 27 s | `00:00:28` |
+| 9 s | 6.667 s | 8.333 s | 9 s | `00:00:10` |
+| 8 s (Cloud Run) | 5.926 s | 7.407 s | 8 s | `00:00:09` |
+| 4 s (minimum) | 2.963 s | 3.704 s | 4 s | `00:00:05` |
+
+At T0 the leader stops reading and starting sends, dead letters included, and waits until T0 + drain for sends in flight, committing outcomes as results arrive. Rows left needing a dead letter stay untouched (`DeadLetterDeferredByStop`, event 121). A pause does not delay stop. At the drain deadline remaining sends are abandoned (`DeliveryStopAbandoned`, event 114) and their rows stay in the table. Remaining commits and the dispose of both destinations (no flush, unsent messages discarded) run until T0 + final. A session command started during the drain is cancelled at T0 + final. Commits not done by then are abandoned (`DeliveryStopCommitIncomplete`, event 115), and each destination still disposing is left behind (`DeliveryStopDisposeIncomplete`, event 134). The session closes by T0 + close, or is abandoned and logged `LeadershipReleasePending` (event 107) with reason `session close abandoned at stop deadline T0 + <close> (stop budget <budget>)`. The same budget applies to every `Ordering.Mode`. A `PerKey` or `Strict` leader sends no queued row after the stop signal.
+
+A cut never loses a row. Abandoned sends, uncommitted outcomes and discarded messages leave their rows in the table, and the next leader sends them again ([Duplicates](#duplicates)). An abandoned unlock frees the lock when the process exits.
+
+`HostOptions:ShutdownTimeout` must be at least `StopBudget` + 1 s for host teardown. The image default `00:00:28` covers the default budget. A lower value fails startup with `HostOptions.ShutdownTimeout: must be at least <StopBudget + 1 s> to cover the <StopBudget> s stop budget`, for example `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget` with the default budget. An invalid `StopBudget` reports only its own failure. With the image default, set the pod `terminationGracePeriodSeconds` to at least `30`. Cloud Run settings: [runbook 2d](runbook.md#2d-cloud-run).
+
+| Event | Name | Level | When |
+|---|---|---|---|
+| 107 | `LeadershipReleasePending` | Warning | The session close passed T0 + close, among other release failures. Reason names the close deadline and the budget. |
+| 114 | `DeliveryStopAbandoned` | Warning | The drain deadline cut sends in flight: count, outbox, deadline, budget. Rows stay in the table for redelivery. |
+| 115 | `DeliveryStopCommitIncomplete` | Warning | The final deadline cut commits: uncommitted count, outbox, deadline, budget. Rows stay in the table for redelivery. |
+| 133 | `StopBudgetConfigured` | Information | Once at startup when `StopBudget` is not the default: budget and the drain, final and close offsets. |
+| 134 | `DeliveryStopDisposeIncomplete` | Warning | The final deadline cut a destination dispose, once per destination still disposing (main, dead letter): destination, outbox, deadline, budget. Unsent messages are discarded and their rows stay in the table for redelivery. |
 
 ## Delivery (`PerKey` and `Strict`)
 
@@ -158,7 +179,7 @@ A blocked row is never sent or dead-lettered again. It holds its key (`PerKey`) 
 
 ### No send timeout
 
-With a Kafka destination, `PerKey` and `Strict` producers run with `message.timeout.ms` `0` (infinite), the dead-letter producer included. During a broker outage Kafka sends wait instead of failing: no `Local_MsgTimedOut`, no retry spent, no pause, no dead-letter pending. The outage shows only as rows staying in the table. Other destination faults (missing topic, authorization, unconfirmed report) still pause the outbox. A waiting send does not affect `/livez`. A stop abandons waiting sends at 20 s.
+With a Kafka destination, `PerKey` and `Strict` producers run with `message.timeout.ms` `0` (infinite), the dead-letter producer included. During a broker outage Kafka sends wait instead of failing: no `Local_MsgTimedOut`, no retry spent, no pause, no dead-letter pending. The outage shows only as rows staying in the table. Other destination faults (missing topic, authorization, unconfirmed report) still pause the outbox. A waiting send does not affect `/livez`. A stop abandons waiting sends at the drain deadline (20 s with the default budget).
 
 ### Duplicates
 
