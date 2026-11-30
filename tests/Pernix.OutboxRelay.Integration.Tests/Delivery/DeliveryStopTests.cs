@@ -19,7 +19,7 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
     private static readonly TimeSpan TakeoverTimeout = TimeSpan.FromSeconds(60);
 
     // Session close is abandoned at CloseDeadline = budget and the loop ends just after. The product's own host-teardown
-    // margin; it equals the test ShutdownTimeout, so an overrun past the host kill still fails.
+    // margin; it equals ShutdownTimeout minus budget, so an overrun past the host kill still fails.
     private static readonly TimeSpan CloseAbandonTolerance = RelayStopBudget.HostTeardownMargin;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
