@@ -37,3 +37,5 @@ run: run_1fcfef477b04
 - 2026-11-30T08:46:30Z verdict — coord 6 APPROVE
 - 2026-11-30T08:46:39Z note — all 6 coords approved; closeout worker dispatched task_338864f675e7
 - 2026-11-30T08:48:00Z closeout — closeout worker bf1d3ff; tasks.md completedAt 2026-11-30T08:47:59Z
+- 2026-11-30T08:50:19Z note — closeout review: F1 huge StopBudget overflows (fix: max 1.00:00:00, rework task_3dca4b95e1ad); F2 thin 0.6 s slack in Kafka/Http elapsed<budget asserts (kept strict, verifier ran twice green); F3 ms-early CancelAfter cosmetic, no action
+- 2026-11-30T08:51:34Z note — review rework 9292fcc (StopBudget max 1.00:00:00) disposed, diff reviewed by C
