@@ -20,6 +20,8 @@ public sealed class ValidatedOutboxes
 
     public IReadOnlyList<ValidatedOutbox> Entries => entries;
 
+    internal RelayStopBudget StopBudget { get; set; } = RelayStopBudget.Default;
+
     public void Add(ValidatedOutbox outbox)
     {
         ArgumentNullException.ThrowIfNull(outbox);

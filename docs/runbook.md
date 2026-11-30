@@ -82,7 +82,7 @@ One `PerKey` outbox on table `public.outbox`, delivering to Kafka destination `S
 ```
 
 - `OutboxRelay:ConnectionStrings:Main` is not in the file. It holds a password, so it comes from a Kubernetes secret as env var `OutboxRelay__ConnectionStrings__Main`. A root `ConnectionStrings__Main` is not read. Startup refuses an empty or missing value.
-- The image ships `appsettings.json` with the diagnostics listener and `HostOptions:ShutdownTimeout` `00:00:28`. `HostOptions`, `Kestrel` and `Logging` stay at the root. Mount the domain settings as `/app/appsettings.Production.json` (the ASP.NET Core default environment is `Production`), or set them as env vars (2b).
+- The image ships `appsettings.json` with the diagnostics listener and `HostOptions:ShutdownTimeout` `00:00:28`, which covers the default 27 s stop budget (`OutboxRelay:StopBudget`). A different budget needs `ShutdownTimeout` at least budget + 1 s (2d). `HostOptions`, `Kestrel` and `Logging` stay at the root. Mount the domain settings as `/app/appsettings.Production.json` (the ASP.NET Core default environment is `Production`), or set them as env vars (2b).
 - The topics must exist before the first start. `SnapshotsDlq` must not be compacted. Startup describes both and refuses a missing topic or a compacted dead-letter topic.
 - `Ordering.OnPermanentFailure` `Continue` dead-letters a permanently failed row and moves on. `Block` holds its key until an operator acts (section 6c).
 
@@ -128,6 +128,19 @@ This image reads relay settings only under `OutboxRelay`. Before rolling it out,
 - `HostOptions`, `Kestrel`, `Logging`, `SERVICE_*` and `OTEL_*` do not change.
 
 A pod started with only root-level relay settings finds no outbox, logs `StartupFailed` with `OutboxRelay.Outboxes: at least one outbox is required` and exits `1` (section 6e). The relay does not name root keys one by one, so use the mapping above. Root keys left behind are ignored. After the migration, remove them from appsettings, SSM parameter paths, Helm env values and the command line.
+
+### 2d. Cloud Run
+
+Cloud Run sends SIGKILL 10 s after SIGTERM. Set an 8 s stop budget and a 9 s host shutdown timeout, so the relay and the host finish before it:
+
+```json
+{
+  "HostOptions": { "ShutdownTimeout": "00:00:09" },
+  "OutboxRelay": { "StopBudget": "00:00:08" }
+}
+```
+
+As env vars: `OutboxRelay__StopBudget=00:00:08` and `HostOptions__ShutdownTimeout=00:00:09`. The leader drains sends until T0 + 5.926 s, runs commits and disposes until T0 + 7.407 s and closes its session by T0 + 8 s ([Graceful stop](delivery.md#graceful-stop)). Startup logs `StopBudgetConfigured` (event 133) with these offsets. A shorter budget cuts more in-flight work on stop: cut rows stay in the table and the next leader sends them again, so expect more duplicates, never loss.
 
 ## 3. Database prerequisites
 
@@ -203,7 +216,7 @@ Logs: `StatsUnavailable` (event 130) means the five stats gauges are absent unti
 
 - `PerKey` and `Strict` Kafka sends run with `message.timeout.ms` `0`: they wait for the broker instead of failing. No retry is spent, no pause, no dead letter. The outage shows as rows staying in the table: `outbox.head_age` and `outbox.pending` grow. `/livez` stays 200.
 - When Kafka returns, the waiting sends complete and delivery resumes in order without action.
-- Do not restart the relay to "unstick" it. A restart or rolling update during the outage abandons waiting sends at the 20 s stop drain. They are sent again by the next leader and can land twice ([Duplicates](delivery.md#duplicates)).
+- Do not restart the relay to "unstick" it. A restart or rolling update during the outage abandons waiting sends at the stop drain deadline (20 s with the default budget). They are sent again by the next leader and can land twice ([Duplicates](delivery.md#duplicates)).
 - `None` outboxes time out after 30 s (`Local_MsgTimedOut`), pause (`DeliveryPaused`, event 110) and resume (`DeliveryResumed`, event 112).
 - Tested: `BrokerOutageTests` pauses Kafka for 180 s with `PerKey` and `Strict` sends in flight ([Broker-outage test](delivery.md#broker-outage-test-opt-in)).
 

@@ -1,0 +1,46 @@
+# Journal: 2026-11-30-cloud-run-stop-budget
+run: run_1fcfef477b04
+
+- 2026-11-30T07:06:30Z run-created — run_1fcfef477b04
+- 2026-11-30T07:06:30Z supervised — task task_c659c8eecc4e dispatch ctx_9bbb9b866af7
+- 2026-11-30T07:07:02Z note — architect dispatched: requirements task task_f694210e17fb dispatch ctx_f4d31e6b25d9 terminal term_31a8b95c-ccce-4109-aeb9-80072f6b0a64
+- 2026-11-30T07:10:29Z gate — ask gate_f3bf6c1b31b6 on task_f694210e17fb (status completed): approve requirements.md, Q1-Q3 open
+- 2026-11-30T07:11:19Z gate — requirements.md approve (foreman, with rulings: Q1 O1 8 s+9 s, tests 8 s and 9 s; Q2 OutboxRelay:StopBudget TimeSpan; Q3 minimum derived from phase needs, aim <= 5 s; Req1 AC5 minimum <= 8 s)
+- 2026-11-30T07:12:11Z note — requirements.md rulings folded (task_751bc9e14139), status approved
+- 2026-11-30T07:12:25Z note — design dispatched to architect: task_c5af7a5994da
+- 2026-11-30T07:17:55Z gate — ask gate_6c589ef2f29a on task_c5af7a5994da (status completed): approve design.md, Q1 T0 at ApplicationStopping, Q2 minimum 4 s
+- 2026-11-30T07:18:31Z gate — design.md approve (foreman: Q1 accept D3, record as behaviour change in ADR 0016, one line in docs/embedding.md, keep embedded slow-service test; Q2 00:00:04 documented with 3.375 s derivation)
+- 2026-11-30T07:18:36Z note — tasks phase dispatched to architect: task_cf3723197d15
+- 2026-11-30T07:20:35Z gate — ask gate_5fd40e8c8ebc on task_cf3723197d15 (status completed): approve tasks.md, 6 tasks
+- 2026-11-30T07:20:50Z gate — tasks.md approve (foreman: deviations accepted; AllocationGuardTests on idle machine in task 2/4 verify; task 4 runs alone)
+- 2026-11-30T07:20:52Z dag-materialized — 6 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_1fcfef477b04/dag-map.json)
+- 2026-11-30T07:21:11Z note — impl dispatched: coord 1 ctx_e8ff1b9fda4d, coord 5 ctx_8b4364d5bd9b. Foreman constraints: coord 4 runs alone; AllocationGuardTests verified on idle machine (coord 2 verify).
+- 2026-11-30T07:21:33Z worker_done — coord 5, sha c627da3, README release status
+- 2026-11-30T07:21:33Z verify-minted — coord 5 round 1, task task_50febdc29386
+- 2026-11-30T07:22:03Z verdict — coord 5 APPROVE
+- 2026-11-30T07:23:51Z worker_done — coord 1, sha 2c7d8a7, RelayStopBudget, binding, validation
+- 2026-11-30T07:23:51Z verify-minted — coord 1 round 1, task task_66fa812c54af
+- 2026-11-30T07:24:46Z verdict — coord 1 APPROVE
+- 2026-11-30T07:56:02Z worker_done — coord 2, sha 0d5fcdf, DeliveryTerm stop budget; alloc guard run on busy machine
+- 2026-11-30T07:56:02Z verify-minted — coord 2 round 1, task task_7cee33d36806
+- 2026-11-30T08:15:52Z verdict — coord 2 APPROVE
+- 2026-11-30T08:21:06Z worker_done — coord 3, sha 52513b8, factory registration; 2 tests outside write-set touched
+- 2026-11-30T08:21:06Z verify-minted — coord 3 round 1, task task_3f0c9dbba4a0
+- 2026-11-30T08:22:42Z verdict — coord 3 APPROVE
+- 2026-11-30T08:22:45Z note — coord 4 dispatched alone per foreman; coord 6 held until coord 4 settles
+- 2026-11-30T08:30:13Z note — coord 4 question answered by C (test strategy): 134 unit-only, 107 any reason at integration level, InternalsVisibleTo for integration tests in Core csproj
+- 2026-11-30T08:34:37Z worker_done — coord 4, sha c1a8f88, integration 8/9 s; InternalsVisibleTo added per C ruling
+- 2026-11-30T08:34:38Z verify-minted — coord 4 round 1, task task_ca5d63f573f9
+- 2026-11-30T08:42:12Z verdict — coord 4 APPROVE
+- 2026-11-30T08:45:16Z worker_done — coord 6, sha b53ce6e, docs, ADR 0016, ADR 0011 amendment
+- 2026-11-30T08:45:16Z verify-minted — coord 6 round 1, task task_bc1ef7156567
+- 2026-11-30T08:46:30Z verdict — coord 6 APPROVE
+- 2026-11-30T08:46:39Z note — all 6 coords approved; closeout worker dispatched task_338864f675e7
+- 2026-11-30T08:48:00Z closeout — closeout worker bf1d3ff; tasks.md completedAt 2026-11-30T08:47:59Z
+- 2026-11-30T08:50:19Z note — closeout review: F1 huge StopBudget overflows (fix: max 1.00:00:00, rework task_3dca4b95e1ad); F2 thin 0.6 s slack in Kafka/Http elapsed<budget asserts (kept strict, verifier ran twice green); F3 ms-early CancelAfter cosmetic, no action
+- 2026-11-30T08:51:34Z note — review rework 9292fcc (StopBudget max 1.00:00:00) disposed, diff reviewed by C
+- 2026-11-30T08:51:58Z gate — ask gate_44e19de01e4f on task_338864f675e7 (status completed): PR verdict https://github.com/Pernix-Labs/pernix-outbox-relay/pull/12
+- 2026-11-30T09:02:15Z gate — PR verdict review-comments (foreman): README release status must be version-free (point to GitHub Releases, nuget.org, GHCR; keep Release docs link); 1-day max and both low notes approved as-is
+- 2026-11-30T09:02:49Z gate — rework e29ead3 (README version-free); ask gate_54f3cbdd6588 on task_338864f675e7 (status completed): PR updated verdict
+- 2026-11-30T09:11:16Z gate — PR verdict review-comments (foreman): no GitHub Releases exist, point README at tags page; check other /releases links (C grep: README.md:149 is the only one outside specs)
+- 2026-11-30T09:11:48Z gate — rework 552da16 (README links tags page); ask gate_08af5250e716 on task_338864f675e7 (status completed): PR updated verdict

@@ -149,7 +149,7 @@ public sealed class ProviderRegistrationTests
         Assert.Equal(Keys(PinnedGraph), Keys(services.Select(d => (d.ServiceType, d.Lifetime))));
         Assert.Equal(
             PinnedHostedServiceOrder,
-            services.Where(d => d.ServiceType == typeof(IHostedService)).Select(d => d.ImplementationType?.FullName));
+            services.Where(d => d.ServiceType == typeof(IHostedService)).Select(d => (d.ImplementationType ?? d.ImplementationFactory?.GetType().GenericTypeArguments[^1])?.FullName));
     }
 
     private static IServiceCollection WithRelayConfiguration()

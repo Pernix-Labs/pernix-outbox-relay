@@ -39,8 +39,7 @@ public sealed class StatsMetricsTests(PostgreSqlFixture postgres, KafkaFixture k
     // OutboxStatsLoop.ReadBound plus slack: a hang is past its deadline after this.
     private static readonly TimeSpan PastReadBound = TimeSpan.FromSeconds(11);
 
-    // Hard cap.
-    private static readonly TimeSpan StopBudget = TimeSpan.FromSeconds(27);
+    private static readonly TimeSpan StopBudget = RelayStopBudget.Default.Budget;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 

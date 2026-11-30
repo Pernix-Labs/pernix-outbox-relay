@@ -1,3 +1,4 @@
+using System.Globalization;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Leadership;
 using Microsoft.Extensions.Configuration;
@@ -16,9 +17,6 @@ public sealed class RelayStartupValidator(
     ValidatedOutboxes validatedOutboxes,
     IOptions<HostOptions> hostOptions) : IHostedLifecycleService
 {
-    // The leader closes its session by T0 + 27 s, so the host must wait at least 1 s longer.
-    internal static readonly TimeSpan MinShutdownTimeout = OutboxWorker.StopCloseDeadline + TimeSpan.FromSeconds(1);
-
     public async Task StartingAsync(CancellationToken cancellationToken)
     {
         var providersByName = new Dictionary<string, IOutboxStoreProvider>(StringComparer.OrdinalIgnoreCase);
@@ -38,10 +36,16 @@ public sealed class RelayStartupValidator(
             .Concat(RelayConfigurationValidator.Validate(options, configuration.Section.GetConnectionString, providersByName, resolver))
             .Select(Prefixed)
             .ToList();
-        if (hostOptions.Value.ShutdownTimeout < MinShutdownTimeout)
+
+        // An invalid budget is reported once, by configuration validation.
+        var budget = new RelayStopBudget(options.StopBudget ?? RelayStopBudget.DefaultBudget);
+        var budgetValid = !options.BindingFailures.Any(f => f.StartsWith(nameof(RelayOptions.StopBudget) + ":", StringComparison.Ordinal))
+            && budget.Budget >= RelayStopBudget.MinimumBudget
+            && budget.Budget <= RelayStopBudget.MaximumBudget;
+        if (budgetValid && hostOptions.Value.ShutdownTimeout < budget.MinShutdownTimeout)
         {
             failures.Add(
-                $"HostOptions.ShutdownTimeout: must be at least {MinShutdownTimeout:c} to cover the {OutboxWorker.StopCloseDeadline.TotalSeconds:0} s stop budget");
+                $"HostOptions.ShutdownTimeout: must be at least {budget.MinShutdownTimeout:c} to cover the {budget.Budget.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture)} s stop budget");
         }
 
         if (failures.Count > 0)
@@ -111,6 +115,8 @@ public sealed class RelayStartupValidator(
         {
             throw new RelayStartupValidationException(boundFailures.Select(Prefixed).ToList());
         }
+
+        validatedOutboxes.StopBudget = budget;
     }
 
     // Failure paths are section-relative; the prefix names the section they came from. HostOptions lines are not relay keys.

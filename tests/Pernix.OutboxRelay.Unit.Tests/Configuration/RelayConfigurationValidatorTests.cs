@@ -78,6 +78,49 @@ public sealed class RelayConfigurationValidatorTests
         Assert.Empty(Validate());
     }
 
+    [Theory]
+    [InlineData("00:00:04")]
+    [InlineData("00:00:08")]
+    [InlineData("00:01:00")]
+    [InlineData("1.00:00:00")]
+    public void Stop_budget_at_or_above_the_minimum_is_valid(string value)
+    {
+        Set("StopBudget", value);
+
+        Assert.Empty(Validate());
+    }
+
+    [Theory]
+    [InlineData("00:00:03.9999999")]
+    [InlineData("00:00:03")]
+    [InlineData("00:00:00")]
+    [InlineData("-00:00:08")]
+    public void Stop_budget_below_the_minimum_fails(string value)
+    {
+        Set("StopBudget", value);
+
+        Assert.Equal(["StopBudget: must be at least 00:00:04"], Validate());
+    }
+
+    [Theory]
+    [InlineData("1.00:00:00.0000001")]
+    [InlineData("1.00:00:01")]
+    [InlineData("60.00:00:00")]
+    public void Stop_budget_above_the_maximum_fails(string value)
+    {
+        Set("StopBudget", value);
+
+        Assert.Equal(["StopBudget: must be at most 1.00:00:00"], Validate());
+    }
+
+    [Fact]
+    public void Stop_budget_rejected_by_the_binder_is_not_range_checked()
+    {
+        Set("StopBudget", "3");
+
+        Assert.Equal(["StopBudget: must be a duration in hh:mm:ss form"], Validate());
+    }
+
     [Fact]
     public void No_outboxes_fails()
     {

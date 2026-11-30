@@ -26,8 +26,31 @@ public static partial class RelayOptionsBinder
         options.Outboxes.AddRange(configuration.GetSection(nameof(RelayOptions.Outboxes)).GetChildren()
             .Select((section, i) => BindSection<OutboxOptions>(section, ElementPath(nameof(RelayOptions.Outboxes), section, i), failures)));
 
+        options.StopBudget = BindStopBudget(configuration.GetSection(nameof(RelayOptions.StopBudget)), failures);
+
         options.BindingFailures.AddRange(failures.Distinct(StringComparer.Ordinal));
         return options;
+    }
+
+    private static TimeSpan? BindStopBudget(IConfigurationSection section, ICollection<string> failures)
+    {
+        foreach (var child in section.GetChildren())
+        {
+            failures.Add($"{nameof(RelayOptions.StopBudget)}: unknown setting '{child.Key}'");
+        }
+
+        if (string.IsNullOrEmpty(section.Value))
+        {
+            return null;
+        }
+
+        if (!IsDuration(section.Value))
+        {
+            failures.Add($"{nameof(RelayOptions.StopBudget)}: must be a duration in hh:mm:ss form");
+            return null;
+        }
+
+        return TimeSpan.Parse(section.Value, CultureInfo.InvariantCulture);
     }
 
     private static string ElementPath(string section, IConfigurationSection element, int index) =>

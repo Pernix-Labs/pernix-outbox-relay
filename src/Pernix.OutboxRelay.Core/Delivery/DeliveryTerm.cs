@@ -19,7 +19,8 @@ internal sealed class DeliveryTerm(
     OutboxRuntimeStatus status,
     TimeProvider time,
     ILogger logger,
-    DeadLetterTarget? deadLetter = null)
+    DeadLetterTarget? deadLetter = null,
+    RelayStopBudget? stopBudget = null)
 {
     internal const int CommitGroupMax = 100;
     internal const string LostSignalReason = "session lost signal";
@@ -29,15 +30,17 @@ internal sealed class DeliveryTerm(
     internal static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(1);
     internal static readonly TimeSpan SessionCommandBound = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LossDisposeBound = TimeSpan.FromSeconds(5);
-    internal static readonly TimeSpan StopDrainDeadline = TimeSpan.FromSeconds(20);
-    internal static readonly TimeSpan StopFinalDeadline = TimeSpan.FromSeconds(25);
 
     private readonly Dictionary<long, HeldRow> held = [];
     private readonly Queue<Outcome> pendingOutcomes = new();
     // Deadline ticks of bounded in-flight sends. Keys[0] reads the earliest without an enumerator.
     private readonly SortedList<long, int> inFlightByDeadline = [];
     private readonly Channel<SendResult> results = Channel.CreateUnbounded<SendResult>(new UnboundedChannelOptions { SingleReader = true });
-    private readonly CancellationTokenSource termCts = new();
+    // Created on the TimeProvider so the stop guard's CancelAfter follows it.
+    private readonly CancellationTokenSource termCts = new(Timeout.InfiniteTimeSpan, time);
+    private readonly TimeSpan budget = (stopBudget ?? RelayStopBudget.Default).Budget;
+    private readonly TimeSpan drainDeadline = (stopBudget ?? RelayStopBudget.Default).DrainDeadline;
+    private readonly TimeSpan finalDeadline = (stopBudget ?? RelayStopBudget.Default).FinalDeadline;
     private readonly PauseSchedule pauses = new(options.Retry);
     private readonly FailurePolicy policy = new(options.Retry, deadLetter is not null, options.Ordering?.OnPermanentFailure ?? OnPermanentFailure.Continue);
     private readonly List<OutboxMessage> sendable = [];
@@ -66,6 +69,8 @@ internal sealed class DeliveryTerm(
     private DateTimeOffset nextSummary;
     private long stopSignalTicks;
     private int deferredByStop;
+    // Outcomes of the commit group in flight, counted as uncommitted if the stop guard cuts it.
+    private int committing;
     private bool lastReadFull;
     private ITimer? wakeTimer;
     private CancellationTokenRegistration lostWake;
@@ -135,44 +140,51 @@ internal sealed class DeliveryTerm(
             var now = time.GetUtcNow();
             if (stopping.IsCancellationRequested)
             {
-                Interlocked.CompareExchange(ref stopSignalTicks, now.UtcTicks, 0);
+                StampStop(now.UtcTicks);
             }
 
             var stopAt = StopSignalAt;
 
             // Remaining commits run concurrently with dispose.
-            if (stopAt is { } t0 && (inFlight == 0 || now >= t0 + StopDrainDeadline))
+            if (stopAt is { } t0 && (inFlight == 0 || now >= t0 + drainDeadline))
             {
                 return await FinishAsync(session, t0).ConfigureAwait(false);
             }
 
-            if (now >= nextCheck)
+            try
             {
-                ExpectProgress(SessionCommandBound);
-                await session.CheckAsync(term).ConfigureAwait(false);
-                nextCheck = time.GetUtcNow() + CheckInterval;
-                continue;
-            }
+                if (now >= nextCheck)
+                {
+                    ExpectProgress(SessionCommandBound);
+                    await session.CheckAsync(term).ConfigureAwait(false);
+                    nextCheck = time.GetUtcNow() + CheckInterval;
+                    continue;
+                }
 
-            if (pendingOutcomes.Count > 0)
+                if (pendingOutcomes.Count > 0)
+                {
+                    await CommitGroupAsync(session, term).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (stopAt is null && pauseEnd is { } end && now >= end)
+                {
+                    Unpause(now);
+                    continue;
+                }
+
+                if (stopAt is null && pauseEnd is null && ReadStepDue(now))
+                {
+                    await ReadAsync(session, term).ConfigureAwait(false);
+                    continue;
+                }
+
+                await WaitAsync(now, stopAt).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (StopSignalAt is not null && termCts.IsCancellationRequested)
             {
-                await CommitGroupAsync(session, term).ConfigureAwait(false);
-                continue;
+                return await FinishAsync(session, StopSignalAt.Value).ConfigureAwait(false);
             }
-
-            if (stopAt is null && pauseEnd is { } end && now >= end)
-            {
-                Unpause(now);
-                continue;
-            }
-
-            if (stopAt is null && pauseEnd is null && ReadStepDue(now))
-            {
-                await ReadAsync(session, term).ConfigureAwait(false);
-                continue;
-            }
-
-            await WaitAsync(now, stopAt).ConfigureAwait(false);
         }
     }
 
@@ -505,7 +517,9 @@ internal sealed class DeliveryTerm(
     {
         var group = TakeCommitGroup();
         ExpectProgress(SessionCommandBound);
+        committing = group.Count;
         await session.CommitAsync(group, term).ConfigureAwait(false);
+        committing = 0;
         foreach (var outcome in group)
         {
             Leave(outcome.Id);
@@ -778,8 +792,25 @@ internal sealed class DeliveryTerm(
 
     private void OnStopping()
     {
-        Interlocked.CompareExchange(ref stopSignalTicks, time.GetUtcNow().UtcTicks, 0);
+        StampStop(time.GetUtcNow().UtcTicks);
         Wake();
+    }
+
+    // The first stamp arms the stop guard: a session command still running at T0 + final deadline is cancelled.
+    private void StampStop(long ticks)
+    {
+        if (Interlocked.CompareExchange(ref stopSignalTicks, ticks, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            termCts.CancelAfter(Positive(new DateTimeOffset(ticks, TimeSpan.Zero) + finalDeadline - time.GetUtcNow()));
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     private void Wake() => results.Writer.TryWrite(WakeSignal);
@@ -790,7 +821,7 @@ internal sealed class DeliveryTerm(
         var until = nextCheck;
         if (stopAt is { } t0)
         {
-            until = Min(until, t0 + StopDrainDeadline);
+            until = Min(until, t0 + drainDeadline);
         }
         else if (pauseEnd is { } end)
         {
@@ -816,7 +847,7 @@ internal sealed class DeliveryTerm(
     {
         if (inFlight > 0)
         {
-            logger.DeliveryStopAbandoned(outbox, inFlight);
+            logger.DeliveryStopAbandoned(outbox, inFlight, drainDeadline, budget);
         }
 
         if (deferredByStop > 0)
@@ -830,8 +861,8 @@ internal sealed class DeliveryTerm(
             groups.Add(TakeCommitGroup());
         }
 
-        var uncommitted = groups.Sum(g => g.Count);
-        var deadline = t0 + StopFinalDeadline;
+        var uncommitted = committing + groups.Sum(g => g.Count);
+        var deadline = t0 + finalDeadline;
         var remaining = deadline - time.GetUtcNow();
         var lost = session.Lost;
         ExpectProgress(remaining);
@@ -854,22 +885,34 @@ internal sealed class DeliveryTerm(
         // Abandoned sends fail once the destinations are disposed; cancelling first keeps them out of the log.
         await termCts.CancelAsync().ConfigureAwait(false);
         var commits = CommitFinalAsync();
-        var dispose = DisposeDestinationAsync();
+        destinationDisposed = true;
+        var mainDispose = DisposeOffLoop(destination);
+        var deadLetterDispose = DisposeOffLoop(deadLetterDestination);
         try
         {
-            await Task.WhenAll(commits, dispose).WaitAsync(Positive(remaining), time).ConfigureAwait(false);
+            await Task.WhenAll(commits, mainDispose, deadLetterDispose).WaitAsync(Positive(remaining), time).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            logger.DeliveryWaitAbandoned(outbox, "stop commit and dispose", ex.GetType().Name);
         }
 
         Observe(commits);
-        Observe(dispose);
+        Observe(mainDispose);
+        Observe(deadLetterDispose);
         var left = Volatile.Read(ref uncommitted);
         if (left > 0)
         {
-            logger.DeliveryStopCommitIncomplete(outbox, left);
+            logger.DeliveryStopCommitIncomplete(outbox, left, finalDeadline, budget);
+        }
+
+        if (!mainDispose.IsCompleted)
+        {
+            logger.DeliveryStopDisposeIncomplete(outbox, destinationName, finalDeadline, budget);
+        }
+
+        if (!deadLetterDispose.IsCompleted)
+        {
+            logger.DeliveryStopDisposeIncomplete(outbox, deadLetter!.DestinationName, finalDeadline, budget);
         }
 
         return new DeliveryTermResult.Stopped(t0);
@@ -894,6 +937,12 @@ internal sealed class DeliveryTerm(
 
     private async Task DisposeDestinationWithinAsync(TimeSpan bound)
     {
+        if (StopSignalAt is { } t0)
+        {
+            var left = Positive(t0 + finalDeadline - time.GetUtcNow());
+            bound = left < bound ? left : bound;
+        }
+
         ExpectProgress(bound);
         var dispose = DisposeDestinationAsync();
         try

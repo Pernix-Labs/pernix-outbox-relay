@@ -146,7 +146,7 @@ Or run the image: `ghcr.io/pernix-labs/pernix-outbox-relay:<version>`.
 | `Pernix.OutboxRelay.Destination.Kafka` | Relay | Kafka destination (`AddKafkaDestination`). |
 | `Pernix.OutboxRelay.Destination.Http` | Relay | Http destination (`AddHttpDestination`). |
 
-Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the five relay packages at one version. Install every client package at one version. No version is released yet. The first tags will be `client/v1.0.0` and `relay/v1.0.0` ([Release](docs/development.md#release)).
+Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the five relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Released versions are the `relay/v*` and `client/v*` [tags](https://github.com/Pernix-Labs/pernix-outbox-relay/tags) ([Release](docs/development.md#release)).
 
 ## Quick start
 
@@ -329,7 +329,7 @@ docker run \
 - **Configuration.** appsettings (mounted as `/app/appsettings.Production.json`) or the same settings as environment variables. All sources load once at startup: a change needs a restart.
 - **Database.** The relay role needs `SELECT, UPDATE, DELETE` on the outbox table, plus `pg_monitor` for the `outbox.gate_lag` gauge. Connect directly to the primary endpoint: no RDS Proxy, no PgBouncer transaction pooling, because leadership uses session advisory locks. [Database prerequisites](docs/runbook.md#3-database-prerequisites).
 - **Kafka.** Topics exist before the first start. The dead-letter topic is not compacted. `PLAINTEXT` only. [Kafka](docs/configuration.md#kafka).
-- **Shutdown.** `HostOptions:ShutdownTimeout` at least `00:00:28` (the image default) and `terminationGracePeriodSeconds` at least `30`. [Graceful stop](docs/delivery.md#graceful-stop).
+- **Shutdown.** `HostOptions:ShutdownTimeout` at least the stop budget `OutboxRelay:StopBudget` + 1 s. With the default 27 s budget that is `00:00:28` (the image default), with `terminationGracePeriodSeconds` at least `30`. The stop counts from `ApplicationStopping` (SIGTERM). [Graceful stop](docs/delivery.md#graceful-stop), Cloud Run: [runbook 2d](docs/runbook.md#2d-cloud-run).
 - **Health.** `GET :5612/livez` and `GET :5612/readyz`. Port 5612 is the only port. [Health](docs/configuration.md#health).
 - **Metrics.** Exported over OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT`. There is no scrape endpoint. [Metrics](docs/configuration.md#metrics), [alerts](docs/runbook.md#5-alerts).
 

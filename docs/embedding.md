@@ -159,7 +159,8 @@ The package does not add, remove or configure:
 
 ## 7. Host implications
 
-- **Shutdown timeout.** `HostOptions.ShutdownTimeout` must be at least `00:00:28` to cover the relay's 27 s stop budget. The .NET default of 30 s passes. A lower value fails startup with `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget`. The relay reads the host's root `HostOptions`. Stop budget: [Graceful stop](delivery.md#graceful-stop).
+- **Shutdown timeout.** `HostOptions.ShutdownTimeout` must be at least the relay stop budget (`OutboxRelay:StopBudget`) + 1 s. With the default 27 s budget that is `00:00:28`, and the .NET default of 30 s passes. A lower value fails startup with `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget` (default budget). The relay reads the host's root `HostOptions`. Stop budget: [Graceful stop](delivery.md#graceful-stop).
+- **Stop order.** The relay stops concurrently with your other hosted services from `ApplicationStopping`, so services that stop after it in registration order do not use up its stop budget.
 - **Startup failure aborts the host.** The relay validates configuration, tables, grants and topics before any worker runs and before Kestrel listens. Any failure throws `RelayStartupValidationException` from host start, so your whole app does not start. Messages name the setting path with the `OutboxRelay.` prefix: [Startup validation](configuration.md#startup-validation).
 - **Shared process resources.** The relay shares the thread pool, memory and process with your app. With `Pernix.OutboxRelay.Destination.Kafka` registered it loads native `librdkafka` into the process. Each outbox holds its own database connections, including one session for its leadership advisory lock. The `outbox.leader` gauge is process-wide and reports every outbox of every relay host in the process.
 - **Runtime.** `net10.0` with the ASP.NET Core shared framework only.

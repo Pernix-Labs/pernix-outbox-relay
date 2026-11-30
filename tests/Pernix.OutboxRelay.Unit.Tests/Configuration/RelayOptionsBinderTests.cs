@@ -373,6 +373,67 @@ public sealed class RelayOptionsBinderTests
     }
 
     [Fact]
+    public void Stop_budget_is_null_when_absent_or_empty()
+    {
+        Assert.Null(Bind([]).StopBudget);
+        Assert.Null(Bind(new() { ["StopBudget"] = "" }).StopBudget);
+        Assert.DoesNotContain(Failures(new() { ["StopBudget"] = "" }), f => f.StartsWith("StopBudget", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Stop_budget_binds_from_json()
+    {
+        using var json = new MemoryStream("""{ "OutboxRelay": { "StopBudget": "00:00:08" } }"""u8.ToArray());
+        var root = new ConfigurationBuilder().AddJsonStream(json).Build();
+
+        var options = RelayOptionsBinder.Bind(root.GetSection("OutboxRelay"));
+
+        Assert.Equal(TimeSpan.FromSeconds(8), options.StopBudget);
+        Assert.Empty(options.BindingFailures);
+    }
+
+    [Fact]
+    public void Stop_budget_binds_from_environment_variables()
+    {
+        var prefix = $"PERNIX_TEST_{Guid.NewGuid():N}_";
+        Environment.SetEnvironmentVariable(prefix + "OutboxRelay__StopBudget", "00:00:09");
+        try
+        {
+            var root = new ConfigurationBuilder().AddEnvironmentVariables(prefix).Build();
+
+            var options = RelayOptionsBinder.Bind(root.GetSection("OutboxRelay"));
+
+            Assert.Equal(TimeSpan.FromSeconds(9), options.StopBudget);
+            Assert.Empty(options.BindingFailures);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(prefix + "OutboxRelay__StopBudget", null);
+        }
+    }
+
+    [Theory]
+    [InlineData("8")]
+    [InlineData("8s")]
+    [InlineData("sentinel-budget")]
+    public void Stop_budget_not_in_hh_mm_ss_form_fails_without_echoing_the_value(string value)
+    {
+        var options = Bind(new() { ["StopBudget"] = value });
+
+        Assert.Null(options.StopBudget);
+        Assert.Equal(["StopBudget: must be a duration in hh:mm:ss form"], options.BindingFailures);
+    }
+
+    [Fact]
+    public void Stop_budget_child_key_fails_as_unknown_setting()
+    {
+        var options = Bind(new() { ["StopBudget:Drain"] = "sentinel-drain" });
+
+        Assert.Equal(["StopBudget: unknown setting 'Drain'"], options.BindingFailures);
+        Assert.All(options.BindingFailures, f => Assert.DoesNotContain("sentinel-drain", f));
+    }
+
+    [Fact]
     public void Exception_message_lists_every_failure()
     {
         var ex = new RelayStartupValidationException(["a: required", "b: required"]);

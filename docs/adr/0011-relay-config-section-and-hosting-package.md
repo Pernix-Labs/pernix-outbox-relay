@@ -62,3 +62,7 @@ The relay reads its configuration only from the `OutboxRelay` section, through o
 - One relay per service collection. Running two relays in one process needs two hosts.
 - Four packages to keep compatible, version and eventually publish. Each relay release is an image and four packages at one version.
 - An embedding host owns telemetry export, log output, endpoint mapping and `HostOptions.ShutdownTimeout` (≥ `00:00:28`). The relay's leadership ([ADR 0003](./0003-leadership-by-postgresql-session-advisory-lock.md)) is unchanged: embedded replicas compete for the same lock as image replicas.
+
+## Amendment 2026-11-30: stop budget
+
+The `HostOptions.ShutdownTimeout` (≥ `00:00:28`) consequence above is now `≥ OutboxRelay:StopBudget + 1 s`, which is `00:00:28` with the default 27 s budget. See [ADR 0016](./0016-configurable-stop-budget.md). No other decision above changes.
