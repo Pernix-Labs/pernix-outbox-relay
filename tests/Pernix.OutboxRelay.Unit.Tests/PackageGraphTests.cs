@@ -46,4 +46,66 @@ public sealed class PackageGraphTests
 
         Assert.Equal([("Pernix.OutboxRelay.Core", coreVersion)], dependencies);
     }
+
+    [Fact]
+    public void Credentials_google_depends_on_core_and_google_apis_auth_only()
+    {
+        var target = Target(out var deps);
+        using (deps)
+        {
+            var core = Library(target, "Pernix.OutboxRelay.Core");
+            var google = Library(target, "Pernix.OutboxRelay.Credentials.Google");
+            var coreVersion = core.Name.Split('/')[1];
+
+            Assert.Equal(coreVersion, google.Name.Split('/')[1]);
+
+            var dependencies = google.Value.GetProperty("dependencies").EnumerateObject()
+                .Select(dep => dep.Name)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+
+            Assert.Equal(["Google.Apis.Auth", "Pernix.OutboxRelay.Core"], dependencies);
+            Assert.Equal(coreVersion, google.Value.GetProperty("dependencies").GetProperty("Pernix.OutboxRelay.Core").GetString());
+        }
+    }
+
+    [Theory]
+    [InlineData("Pernix.OutboxRelay.Core")]
+    [InlineData("Pernix.OutboxRelay.Destination.Kafka")]
+    [InlineData("Pernix.OutboxRelay.Destination.Http")]
+    [InlineData("Pernix.OutboxRelay.Outbox.PostgreSql")]
+    [InlineData("Pernix.OutboxRelay.Hosting")]
+    public void Google_dependencies_stay_in_credentials_google(string package)
+    {
+        var target = Target(out var deps);
+        using (deps)
+        {
+            var libraries = target.EnumerateObject().ToDictionary(lib => lib.Name.Split('/')[0], lib => lib.Value, StringComparer.Ordinal);
+            var closure = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Stack<string>([package]);
+            while (pending.TryPop(out var name))
+            {
+                if (closure.Add(name) && libraries.TryGetValue(name, out var library) && library.TryGetProperty("dependencies", out var dependencies))
+                {
+                    foreach (var dependency in dependencies.EnumerateObject())
+                    {
+                        pending.Push(dependency.Name);
+                    }
+                }
+            }
+
+            Assert.Contains(package, libraries.Keys);
+            Assert.DoesNotContain(closure, name => name.StartsWith("Google.Apis", StringComparison.Ordinal) || name == "Newtonsoft.Json");
+        }
+    }
+
+    private static JsonElement Target(out JsonDocument deps)
+    {
+        var depsPath = Path.Combine(AppContext.BaseDirectory, $"{typeof(PackageGraphTests).Assembly.GetName().Name}.deps.json");
+        deps = JsonDocument.Parse(File.ReadAllText(depsPath));
+        return deps.RootElement.GetProperty("targets").EnumerateObject().Single().Value;
+    }
+
+    private static JsonProperty Library(JsonElement target, string name) =>
+        target.EnumerateObject().Single(lib => lib.Name.StartsWith(name + "/", StringComparison.Ordinal));
 }
