@@ -411,7 +411,7 @@ The token's expiry is the access token's expiry. A credential that reports no ex
 | Event | Name | Level | When |
 |---|---|---|---|
 | 400 | `GoogleTokenProviderReady` | Information | Once per token provider, on its first successful fetch: credential type and principal (an email, not a secret). Shows which identity the relay actually uses. |
-| 401 | `GoogleTokenExpiryUnknown` | Debug | The credential reports no access token expiry. The 5 minute fallback applies. |
+| 401 | `GoogleTokenExpiryUnknown` | Debug | The credential reports no access token expiry and the token is not a JWT with `exp`. The 30 second fallback applies. |
 
 Access tokens, the wrapped token and Google error responses are never logged.
 

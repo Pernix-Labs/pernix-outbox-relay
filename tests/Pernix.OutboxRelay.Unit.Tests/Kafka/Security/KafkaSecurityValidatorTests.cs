@@ -65,6 +65,27 @@ public sealed class KafkaSecurityValidatorTests : IDisposable
         Assert.Equal([$"{Cluster}.Security.Protocol: must be one of Plaintext, Ssl, SaslPlaintext, SaslSsl"], failures);
     }
 
+    [Theory]
+    [InlineData("KafkaClusters:Main:Security:Protocol", "7", "SaslSsl", "Security.Protocol: must be one of Plaintext, Ssl, SaslPlaintext, SaslSsl")]
+    [InlineData("KafkaClusters:Main:Security:Sasl:Mechanism", "9", "SaslSsl", "Security.Sasl.Mechanism: must be one of Plain, ScramSha256, ScramSha512, OAuthBearer")]
+    public void Numeric_enum_value_is_refused_at_configuration_stage(string key, string value, string protocol, string expected)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["KafkaClusters:Main:Security:Protocol"] = protocol,
+            ["KafkaClusters:Main:Security:Sasl:Mechanism"] = "Plain",
+            ["KafkaClusters:Main:Security:Sasl:Credential"] = "Full",
+        };
+        settings[key] = value;
+
+        var (section, failures) = Bind(settings);
+
+        Assert.Equal([$"{Cluster}.{expected}"], failures);
+        Assert.All(failures, f => Assert.DoesNotContain(value, f.Split(':')[1]));
+        Assert.True(section.TryGet("Main", out var cluster));
+        Assert.Null(cluster.SecurityPlan);
+    }
+
     [Fact]
     public void Unknown_security_key_is_refused()
     {

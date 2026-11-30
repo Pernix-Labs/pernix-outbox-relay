@@ -1,3 +1,5 @@
+using System.Buffers.Text;
+using System.Text.Json;
 using Google.Apis.Auth.OAuth2;
 using Google.Apis.Auth.OAuth2.Responses;
 using Microsoft.Extensions.Logging;
@@ -6,7 +8,9 @@ namespace Pernix.OutboxRelay.Credentials.Google;
 
 internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSource, IDisposable
 {
-    internal static readonly TimeSpan FallbackLifetime = TimeSpan.FromMinutes(5);
+    // Google.Apis.Auth 1.78.0 keeps returning a cached token until 60 s before its expiry. A fallback below that
+    // can never outlive a token the library hands out, so it is safe for any credential whose expiry is unknown.
+    internal static readonly TimeSpan FallbackLifetime = TimeSpan.FromSeconds(30);
 
     private readonly string[] scopes;
     private readonly bool resolveAccountEmail;
@@ -53,14 +57,16 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
         var credentialType = underlying.GetType().Name;
 
         var accessToken = await ((ITokenAccess)credential).GetAccessTokenForRequestAsync(null, cancellationToken).ConfigureAwait(false);
-        var expiresAt = ExpiryOf(underlying) ?? FallbackExpiry(credentialType);
+        var expiresAt = ExpiryOf(underlying, accessToken) ?? JwtExpiryOf(accessToken) ?? FallbackExpiry(credentialType);
         var email = resolveAccountEmail ? await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false) : null;
         return new GoogleAccessToken(accessToken, expiresAt, email, credentialType);
     }
 
     public void Dispose() => metadata.Dispose();
 
-    private static DateTimeOffset? ExpiryOf(ICredential underlying)
+    // ServiceCredential covers compute, OAuth service account, impersonated and external account credentials.
+    // The expiry counts only when Token holds the access token just returned. A self-signed JWT never sets Token.
+    private static DateTimeOffset? ExpiryOf(ICredential underlying, string accessToken)
     {
         var token = underlying switch
         {
@@ -68,7 +74,32 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
             UserCredential user => user.Token,
             _ => null,
         };
-        return ExpiryOf(token);
+        return token?.AccessToken == accessToken ? ExpiryOf(token) : null;
+    }
+
+    // A self-signed service account JWT carries its own exp claim. Opaque OAuth tokens do not parse and yield null.
+    internal static DateTimeOffset? JwtExpiryOf(string accessToken)
+    {
+        var parts = accessToken.Split('.');
+        if (parts.Length != 3 || !Base64Url.IsValid(parts[1]))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var payload = JsonDocument.Parse(Base64Url.DecodeFromChars(parts[1]));
+            return payload.RootElement.ValueKind == JsonValueKind.Object
+                && payload.RootElement.TryGetProperty("exp", out var exp)
+                && exp.ValueKind == JsonValueKind.Number
+                && exp.TryGetInt64(out var seconds)
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+                : null;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException)
+        {
+            return null;
+        }
     }
 
     private static DateTimeOffset? ExpiryOf(TokenResponse? token) =>

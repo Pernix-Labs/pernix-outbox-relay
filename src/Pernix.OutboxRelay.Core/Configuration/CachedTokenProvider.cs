@@ -12,6 +12,7 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
     private readonly CancellationTokenSource disposed = new();
     private Cached? current;
     private Task<AccessToken>? pending;
+    private int disposeState;
 
     internal CachedTokenProvider(ITokenProvider inner, TimeProvider time)
     {
@@ -23,6 +24,7 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
 
     public ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposeState) != 0, this);
         var cached = Volatile.Read(ref current);
         return cached is not null && time.GetUtcNow() < cached.RefreshAt
             ? new ValueTask<AccessToken>(cached.Token)
@@ -31,7 +33,8 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
 
     public async ValueTask DisposeAsync()
     {
-        if (disposed.IsCancellationRequested)
+        // The flag makes concurrent Dispose and DisposeAsync calls dispose the inner provider at most once.
+        if (Interlocked.Exchange(ref disposeState, 1) != 0)
         {
             return;
         }
@@ -46,11 +49,13 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
                 disposable.Dispose();
                 break;
         }
+
+        disposed.Dispose();
     }
 
     public void Dispose()
     {
-        if (disposed.IsCancellationRequested)
+        if (Interlocked.Exchange(ref disposeState, 1) != 0)
         {
             return;
         }
@@ -65,6 +70,8 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
                 asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 break;
         }
+
+        disposed.Dispose();
     }
 
     private async Task<AccessToken> RefreshAsync(CancellationToken cancellationToken)
@@ -82,6 +89,13 @@ internal sealed class CachedTokenProvider : ITokenProvider, IAsyncDisposable, ID
             if (pending is null || pending.IsCompleted)
             {
                 pending = FetchAsync();
+
+                // When every waiter was cancelled nobody awaits the fetch, so observe a fault here.
+                _ = pending.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
 
             fetch = pending;

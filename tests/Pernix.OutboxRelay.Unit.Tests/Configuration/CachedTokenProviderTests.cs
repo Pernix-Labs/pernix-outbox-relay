@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
 using Microsoft.Extensions.Time.Testing;
@@ -147,6 +148,102 @@ public sealed class CachedTokenProviderTests
         Assert.True(source.LastToken.IsCancellationRequested);
         source.Gate.SetResult();
         await pending;
+    }
+
+    private sealed class DisposableSource : ITokenProvider, IAsyncDisposable
+    {
+        private int disposals;
+
+        public int Disposals => Volatile.Read(ref disposals);
+        public int Fetches { get; private set; }
+
+        public ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken)
+        {
+            Fetches++;
+            return new ValueTask<AccessToken>(new AccessToken("token", DateTimeOffset.MaxValue, "relay"));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            Interlocked.Increment(ref disposals);
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_dispose_disposes_inner_once_and_later_fetch_throws()
+    {
+        var source = new DisposableSource();
+        var cache = new CachedTokenProvider(source, TimeProvider.System);
+        using var start = new Barrier(8);
+
+        var disposals = Enumerable.Range(0, 8).Select(i => Task.Run(async () =>
+        {
+            start.SignalAndWait(TestContext.Current.CancellationToken);
+            if (i % 2 == 0)
+            {
+                cache.Dispose();
+            }
+            else
+            {
+                await cache.DisposeAsync();
+            }
+        }));
+        await Task.WhenAll(disposals);
+
+        Assert.Equal(1, source.Disposals);
+        Assert.Throws<ObjectDisposedException>(() => cache.GetTokenAsync(None));
+        Assert.Equal(0, source.Fetches);
+    }
+
+    private const string AbandonedFailure = "sentinel-abandoned-fetch-failure";
+
+    [Fact]
+    public async Task Faulted_fetch_with_only_cancelled_waiters_is_observed()
+    {
+        var unobserved = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(x => x.Message == AbandonedFailure))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        };
+        TaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            await AbandonFaultedFetchAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            Assert.Equal(0, Volatile.Read(ref unobserved));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    // A separate frame, so neither the cache nor its faulted fetch stays reachable from the test.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task AbandonFaultedFetchAsync()
+    {
+        var (cache, source, _) = Create();
+        source.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.Failure = new InvalidOperationException(AbandonedFailure);
+        using var cts = new CancellationTokenSource();
+
+        var waiter = cache.GetTokenAsync(cts.Token).AsTask();
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+
+        source.Gate.SetResult();
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal(1, source.Fetches);
     }
 
     [Fact]

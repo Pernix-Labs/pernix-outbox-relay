@@ -20,6 +20,8 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     private const string EmailPath = "/computeMetadata/v1/instance/service-accounts/default/email";
     private const string ComputeTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token";
     private const string OAuthTokenPath = "/token";
+    private const string ImpersonationPath = "/v1/projects/-/serviceAccounts/target@example-project.iam.gserviceaccount.com:generateAccessToken";
+    private const int ImpersonatedLifetimeSeconds = 200;
     private const string FakeAccessToken = "fake-access-token-from-metadata";
     private const string FakeEmail = "relay@example-project.iam.gserviceaccount.com";
 
@@ -52,6 +54,11 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
                 case OAuthTokenPath:
                     context.Response.ContentType = "application/json";
                     await context.Response.WriteAsync($$"""{"access_token":"{{FakeAccessToken}}","expires_in":3599,"token_type":"Bearer"}""");
+                    break;
+                case ImpersonationPath:
+                    context.Response.ContentType = "application/json";
+                    var expireTime = DateTime.UtcNow.AddSeconds(ImpersonatedLifetimeSeconds).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                    await context.Response.WriteAsync($$"""{"accessToken":"{{FakeAccessToken}}-impersonated","expireTime":"{{expireTime}}"}""");
                     break;
                 default:
                     context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -159,7 +166,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Unknown_expiry_falls_back_to_five_minutes_without_email()
+    public async Task Unknown_expiry_falls_back_below_the_library_refresh_floor_without_email()
     {
         var time = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1764496800));
         using var source = Source(GoogleCredential.FromAccessToken("fake-access-token-static"), time: time);
@@ -167,9 +174,62 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
         var token = await source.GetAsync(CancellationToken.None);
 
         Assert.Equal("fake-access-token-static", token.AccessToken);
-        Assert.Equal(time.GetUtcNow().AddMinutes(5), token.ExpiresAt);
+        Assert.Equal(time.GetUtcNow().AddSeconds(30), token.ExpiresAt);
         Assert.Null(token.AccountEmail);
         Assert.Empty(requests);
+    }
+
+    [Fact]
+    public async Task Impersonated_credential_reports_the_real_expiry()
+    {
+        using var rsa = RSA.Create(2048);
+        var json = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["type"] = "impersonated_service_account",
+            ["service_account_impersonation_url"] = baseUrl + ImpersonationPath,
+            ["source_credentials"] = new Dictionary<string, string>
+            {
+                ["type"] = "service_account",
+                ["client_email"] = FakeEmail,
+                ["private_key"] = rsa.ExportPkcs8PrivateKeyPem(),
+                ["token_uri"] = baseUrl + OAuthTokenPath,
+            },
+        });
+        var impersonated = CredentialFactory.FromJson<ImpersonatedCredential>(json).ToGoogleCredential();
+        using var source = Source(impersonated);
+        var before = DateTimeOffset.UtcNow;
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(FakeAccessToken + "-impersonated", token.AccessToken);
+        Assert.Equal("ImpersonatedCredential", token.CredentialType);
+        Assert.InRange(token.ExpiresAt, before.AddSeconds(ImpersonatedLifetimeSeconds - 5), DateTimeOffset.UtcNow.AddSeconds(ImpersonatedLifetimeSeconds + 5));
+    }
+
+    [Fact]
+    public async Task Self_signed_jwt_reports_its_exp_claim()
+    {
+        using var rsa = RSA.Create(2048);
+        var account = new ServiceAccountCredential(
+            new ServiceAccountCredential.Initializer(FakeEmail) { UseJwtAccessWithScopes = true }.FromPrivateKey(rsa.ExportPkcs8PrivateKeyPem()));
+        using var source = Source(GoogleCredential.FromServiceAccountCredential(account), time: new FakeTimeProvider(DateTimeOffset.UnixEpoch));
+        var before = DateTimeOffset.UtcNow;
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(ApplicationDefaultAccessTokenSource.JwtExpiryOf(token.AccessToken), token.ExpiresAt);
+        Assert.InRange(token.ExpiresAt, before.AddMinutes(55), DateTimeOffset.UtcNow.AddMinutes(65));
+        Assert.Empty(requests);
+    }
+
+    [Theory]
+    [InlineData("ya29.opaque-oauth-token")]
+    [InlineData("a.b.c")]
+    [InlineData("e30.e30.sig")]
+    [InlineData("e30.eyJleHAiOiJzb29uIn0.sig")]
+    public void Non_jwt_or_jwt_without_numeric_exp_has_no_expiry(string accessToken)
+    {
+        Assert.Null(ApplicationDefaultAccessTokenSource.JwtExpiryOf(accessToken));
     }
 
     [Fact]
