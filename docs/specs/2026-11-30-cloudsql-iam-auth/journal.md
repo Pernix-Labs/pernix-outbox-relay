@@ -19,3 +19,34 @@ run: run_7afebe6c94af
 - 2026-11-30T15:04:53Z gate — tasks.md approve (foreman): task 3 full integration run and task 5 run alone (Docker, quiet machine); allocation guard on idle machine -> coordinator schedules 3 and 5 with no other live worker
 - 2026-11-30T15:04:53Z status — tasks.md approved
 - 2026-11-30T15:04:55Z dag-materialized — 7 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_7afebe6c94af/dag-map.json)
+- 2026-11-30T15:05:18Z note — dispatched coord 1 ctx_0a58bf8b9bcd (current), coord 4 ctx_149649063184 (worktree spec-4)
+- 2026-11-30T15:07:02Z worker_done — coord 1, sha 6051dcae76d576b905777a4d51bc6d476d0b7d20
+- 2026-11-30T15:07:02Z verify-minted — coord 1 round 1, task task_7fdfd53aa92c
+- 2026-11-30T15:07:57Z verdict — coord 1 APPROVE
+- 2026-11-30T15:08:11Z note — coord 4 question: allowed 2-line edit in GoogleManagedKafkaTokenProviderFactoryTests (single GoogleManagedKafka factory assert); coord 2 dispatched ctx_ff7e5734016f
+- 2026-11-30T15:09:17Z worker_done — coord 4, sha 5a21ba4, merged as 8917833b31fdb28c5a3bf5f99930921144ad2e3f; edited 2 asserts in GoogleManagedKafkaTokenProviderFactoryTests (approved)
+- 2026-11-30T15:09:17Z verify-minted — coord 4 round 1, task task_63aec6508d75
+- 2026-11-30T15:10:32Z verdict — coord 4 APPROVE
+- 2026-11-30T15:11:59Z worker_done — coord 2, sha 29a7f9b, TrustServerCertificate obsolete in Npgsql 10, still refused per design (CS0618 suppressed locally); explicit IPv4-mapped guard keeps ::ffff:127.0.0.1 remote per design C3
+- 2026-11-30T15:11:59Z verify-minted — coord 2 round 1, task task_c01022682ab5
+- 2026-11-30T15:13:22Z verdict — coord 2 APPROVE
+- 2026-11-30T15:13:31Z note — coord 3 dispatched alone (no other live worker) per tasks gate ruling
+- 2026-11-30T15:44:38Z worker_done — coord 3, sha c46ab17132129b7f8a6bcdc3654a2e1b2b6faa2e, design corrections: standby path uses ClearStatsPool (ClearPool does not clear data-source pools); disposal tests via OpenConnectionAsync; provider also IDisposable
+- 2026-11-30T15:44:38Z verify-minted — coord 3 round 1, task task_e6e96bf31ed1
+- 2026-11-30T16:10:27Z verdict — coord 3 APPROVE
+- 2026-11-30T16:10:27Z note — coord 3 verify: unit DeliveryTermWakeRaceTests flake under host load (other projects, load ~16), 5/5 on rerun; allocation guard 8/8 byte-based; machine-wide idleness outside run control
+- 2026-11-30T16:10:41Z note — coord 5 dispatched alone ctx_27404dfc6881 in spec-5; worktree based on main, told to ff-merge spec branch c46ab17 first; coord 6 held until 5 done (run-alone ruling)
+- 2026-11-30T16:25:21Z note — coord 5 found coord 3 defect: Npgsql GSS/SSL Prefer fallback re-calls password callback -> slow provider 2x bound > open deadline (Req2 AC4). Authorized coord 5 worker to fix in PostgreSqlPasswordCallback (fail fast on same timed-out in-flight fetch), no connection-string change (R4 condition)
+- 2026-11-30T16:25:48Z note — coord 5 fix: CachedTokenProvider returns per-call RefreshAsync task; approved memo of the awaited caller task (completes with shared fetch, CancellationToken.None), callback only, no Core change
+- 2026-11-30T16:54:21Z worker_done — coord 5, sha 4f34ac8, also be1cd1d: authorized src fix in PostgreSqlPasswordCallback (fallback re-call fail-fast); TLS on separate ssl=on container; other-CA case trusts unrelated CA
+- 2026-11-30T16:54:21Z verify-minted — coord 5 round 1, task task_2f1feff10253
+- 2026-11-30T17:08:12Z note — coord 5 verify APPROVE (ctx_0525cf3574e6); full integration 1/325 failed first run (Kafka producer timeouts, unidentified), 315/325 + 10 skipped on rerun; foreign dotnet/sdk container on Docker host. Redundant follow-up ctx_266bf0004204 from my briefing send; awaiting its worker_done before dispose + verify-done
+- 2026-11-30T17:08:28Z verdict — coord 5 APPROVE
+- 2026-11-30T17:08:35Z note — follow-up ctx_266bf0004204 stopped (redundant), coord 5 approved; coord 6 dispatched
+- 2026-11-30T17:13:09Z worker_done — coord 6, sha 7d499e5, runbook has no event table; 402 in configuration.md Google event table, runbook 2f prose
+- 2026-11-30T17:13:10Z verify-minted — coord 6 round 1, task task_7822d402bb93
+- 2026-11-30T17:14:31Z verdict — coord 6 APPROVE
+- 2026-11-30T17:14:31Z note — coord 6 nit carried to closeout: docs/runbook.md:356 'PostgresException: 28P01' -> 'PostgresException 28P01' (Describe format)
+- 2026-11-30T17:15:27Z worker_done — coord 7, sha 0dbf257
+- 2026-11-30T17:15:34Z note — all coords approved; closeout worker task task_e3aafbdd1bb4
+- 2026-11-30T17:16:45Z closeout — closeout docs 9bf1660; tasks.md completedAt 2026-11-30T17:16:45Z
