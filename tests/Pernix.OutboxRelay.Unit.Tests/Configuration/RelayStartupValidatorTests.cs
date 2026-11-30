@@ -144,6 +144,8 @@ public sealed class RelayStartupValidatorTests
     [InlineData("StopBudget", "00:00:03", "OutboxRelay.StopBudget: must be at least 00:00:04")]
     [InlineData("StopBudget", "00:00:00", "OutboxRelay.StopBudget: must be at least 00:00:04")]
     [InlineData("StopBudget", "-00:00:08", "OutboxRelay.StopBudget: must be at least 00:00:04")]
+    [InlineData("StopBudget", "1.00:00:01", "OutboxRelay.StopBudget: must be at most 1.00:00:00")]
+    [InlineData("StopBudget", "60.00:00:00", "OutboxRelay.StopBudget: must be at most 1.00:00:00")]
     [InlineData("StopBudget:Drain", "00:00:05", "OutboxRelay.StopBudget: unknown setting 'Drain'")]
     public async Task Invalid_stop_budget_reports_only_the_budget_failure(string key, string value, string expected)
     {

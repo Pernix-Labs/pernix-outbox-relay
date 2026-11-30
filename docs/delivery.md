@@ -90,7 +90,7 @@ Kafka dead letters get the same pre-send size check as other sends, against the 
 
 ### Graceful stop
 
-`OutboxRelay:StopBudget` bounds the whole leader stop: a `TimeSpan`, default `00:00:27`, minimum `00:00:04` ([Outbox configuration](configuration.md#outbox-configuration)). Every deadline counts from T0, the moment the host signals `ApplicationStopping` (SIGTERM in the image). The relay starts its stop there, concurrently with the host's other hosted services, not when its own `StopAsync` runs.
+`OutboxRelay:StopBudget` bounds the whole leader stop: a `TimeSpan`, default `00:00:27`, minimum `00:00:04`, maximum `1.00:00:00` ([Outbox configuration](configuration.md#outbox-configuration)). Every deadline counts from T0, the moment the host signals `ApplicationStopping` (SIGTERM in the image). The relay starts its stop there, concurrently with the host's other hosted services, not when its own `StopAsync` runs.
 
 Three deadlines derive from the budget by one rule: drain = budget × 20/27, final = budget × 25/27, close = budget. The default budget reproduces 20, 25 and 27 s exactly. There is no per-phase setting. A phase ends early when its work is done.
 

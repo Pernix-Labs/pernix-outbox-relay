@@ -40,7 +40,8 @@ public sealed class RelayStartupValidator(
         // An invalid budget is reported once, by configuration validation.
         var budget = new RelayStopBudget(options.StopBudget ?? RelayStopBudget.DefaultBudget);
         var budgetValid = !options.BindingFailures.Any(f => f.StartsWith(nameof(RelayOptions.StopBudget) + ":", StringComparison.Ordinal))
-            && budget.Budget >= RelayStopBudget.MinimumBudget;
+            && budget.Budget >= RelayStopBudget.MinimumBudget
+            && budget.Budget <= RelayStopBudget.MaximumBudget;
         if (budgetValid && hostOptions.Value.ShutdownTimeout < budget.MinShutdownTimeout)
         {
             failures.Add(

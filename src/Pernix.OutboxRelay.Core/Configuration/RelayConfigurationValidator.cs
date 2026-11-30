@@ -147,6 +147,10 @@ public static class RelayConfigurationValidator
         {
             failures.Add($"{nameof(RelayOptions.StopBudget)}: must be at least {RelayStopBudget.MinimumBudget:c}");
         }
+        else if (options.StopBudget is { } largeBudget && largeBudget > RelayStopBudget.MaximumBudget)
+        {
+            failures.Add($"{nameof(RelayOptions.StopBudget)}: must be at most {RelayStopBudget.MaximumBudget:c}");
+        }
 
         // A setting the binder rejected is reported once, by the binder, not again as missing.
         var boundPaths = options.BindingFailures.Select(PathPart).ToHashSet(StringComparer.Ordinal);

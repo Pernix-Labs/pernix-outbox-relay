@@ -114,7 +114,7 @@ Example, the design page § Configuration example reduced to one `Kafka` destina
 | `OutboxRelay.Outboxes[].DeadLetter.Destination` | none (off) | Absent or empty = dead-lettering off. Names an `OutboxRelay.Destinations[]` entry other than the outbox's own destination. |
 | `OutboxRelay.Outboxes[].Ordering.Mode` | required | `None`, `PerKey` or `Strict`. Must be in the provider's supported modes (`PostgreSql`: all three). See [Delivery (`PerKey` and `Strict`)](delivery.md#delivery-perkey-and-strict). |
 | `OutboxRelay.Outboxes[].Ordering.OnPermanentFailure` | `Continue` | `Continue` or `Block`. `Block` is refused with `Mode` `None`: `OutboxRelay.Outboxes[<name>].Ordering.OnPermanentFailure: Block is not allowed when Ordering.Mode is None`. See [Block](delivery.md#block). |
-| `OutboxRelay.StopBudget` | `00:00:27` | `TimeSpan` (`hh:mm:ss`), at least `00:00:04`. Env var `OutboxRelay__StopBudget`. Bounds the whole leader stop, phase deadlines derive from it, see [Graceful stop](delivery.md#graceful-stop). `HostOptions:ShutdownTimeout` must be at least `StopBudget` + 1 s. Read once at startup. Takes no child keys. |
+| `OutboxRelay.StopBudget` | `00:00:27` | `TimeSpan` (`hh:mm:ss`), at least `00:00:04`, at most `1.00:00:00`. Env var `OutboxRelay__StopBudget`. Bounds the whole leader stop, phase deadlines derive from it, see [Graceful stop](delivery.md#graceful-stop). `HostOptions:ShutdownTimeout` must be at least `StopBudget` + 1 s. Read once at startup. Takes no child keys. |
 
 A `Kafka` destination with `Routes` instead of `Topic`. Rows with route `alerts` go to `risk.alerts`, rows with route `audit` go to `risk.audit`:
 
@@ -157,6 +157,7 @@ Stop budget failures:
 
 - `OutboxRelay.StopBudget: must be a duration in hh:mm:ss form` for a value that is not a `TimeSpan` in `hh:mm:ss` form, such as `8` or `8s`. The value is not echoed.
 - `OutboxRelay.StopBudget: must be at least 00:00:04` for a value below the minimum, zero or negative.
+- `OutboxRelay.StopBudget: must be at most 1.00:00:00` for a value above the maximum.
 - `HostOptions.ShutdownTimeout: must be at least <StopBudget + 1 s> to cover the <StopBudget> s stop budget`, for example `HostOptions.ShutdownTimeout: must be at least 00:00:09 to cover the 8 s stop budget`. With the default budget the text is `HostOptions.ShutdownTimeout: must be at least 00:00:28 to cover the 27 s stop budget`. Not reported when `StopBudget` itself fails.
 
 Configuration failures of a `Kafka` destination's `Topic` and `Routes`:
