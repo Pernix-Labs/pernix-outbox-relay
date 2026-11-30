@@ -27,22 +27,7 @@ public sealed class GoogleManagedKafkaTokenProviderFactory : ITokenProviderFacto
 
         var failures = new List<string>();
         var options = RelayOptionsBinder.BindSection<GoogleManagedKafkaOptions>(settings, path, failures);
-        if (options.Principal is not null && string.IsNullOrWhiteSpace(options.Principal))
-        {
-            failures.Add($"{path}.{nameof(GoogleManagedKafkaOptions.Principal)}: must not be empty");
-        }
-
-        if (options.Scopes is { } scopes)
-        {
-            for (var i = 0; i < scopes.Length; i++)
-            {
-                if (!Uri.TryCreate(scopes[i], UriKind.Absolute, out var scope) || scope.Scheme != Uri.UriSchemeHttps)
-                {
-                    failures.Add($"{path}.{nameof(GoogleManagedKafkaOptions.Scopes)}[{i}]: must be an absolute https URI");
-                }
-            }
-        }
-
+        GoogleOptionsValidation.Validate(options.Principal, options.Scopes, path, failures);
         return failures;
     }
 
@@ -53,7 +38,8 @@ public sealed class GoogleManagedKafkaTokenProviderFactory : ITokenProviderFacto
 
         var options = RelayOptionsBinder.BindSection<GoogleManagedKafkaOptions>(settings, string.Empty, new List<string>());
         var logger = loggerFactory.CreateLogger("Pernix.OutboxRelay.Credentials.Google");
-        var source = new ApplicationDefaultAccessTokenSource(options.Scopes, resolveAccountEmail: options.Principal is null, time, logger);
+        var source = new ApplicationDefaultAccessTokenSource(
+            options.Scopes, GoogleManagedKafkaOptions.DefaultScope, resolveAccountEmail: options.Principal is null, requireOAuthAccessToken: false, time, logger);
         return new GoogleManagedKafkaTokenProvider(name, options.Principal, source, time, logger);
     }
 }

@@ -101,7 +101,7 @@ public static class RelayConfigurationValidator
                 failures.Add($"{path}.DeadLetter.Destination: destination '{deadLetter}' is not defined in Destinations");
             }
 
-            DatabaseReferences(failures, $"{path}.Database", o.Database, getConnectionString, providers);
+            DatabaseReferences(failures, $"{path}.Database", o, getConnectionString, providers);
         }
 
         foreach (var (d, path) in destinations)
@@ -219,18 +219,28 @@ public static class RelayConfigurationValidator
     private static void DatabaseReferences(
         List<string> failures,
         string path,
-        DatabaseOptions? database,
+        OutboxOptions outbox,
         Func<string, string?> getConnectionString,
         IReadOnlyDictionary<string, IOutboxStoreProvider> providers)
     {
+        var database = outbox.Database;
         if (HasValue(database?.Connection) && string.IsNullOrWhiteSpace(getConnectionString(database!.Connection!)))
         {
             failures.Add($"{path}.Connection: connection string '{database.Connection}' is not defined or empty in OutboxRelay.ConnectionStrings");
         }
 
-        if (HasValue(database?.Provider) && !providers.ContainsKey(database!.Provider!))
+        if (!HasValue(database?.Provider))
+        {
+            return;
+        }
+
+        if (!providers.TryGetValue(database!.Provider!, out var provider))
         {
             failures.Add($"{path}.Provider: provider '{database.Provider}' is not registered");
+            return;
         }
+
+        var connectionString = HasValue(database.Connection) ? getConnectionString(database.Connection!) : null;
+        failures.AddRange(provider.ValidateDatabase(outbox, path, string.IsNullOrEmpty(connectionString) ? null : connectionString));
     }
 }

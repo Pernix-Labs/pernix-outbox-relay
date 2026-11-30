@@ -17,6 +17,9 @@ public static class GoogleCredentialsServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ITokenProviderFactory, GoogleManagedKafkaTokenProviderFactory>(
             sp => new GoogleManagedKafkaTokenProviderFactory(
                 sp.GetRequiredService<ILoggerFactory>(), sp.GetService<TimeProvider>() ?? TimeProvider.System)));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<ITokenProviderFactory, GoogleCloudSqlTokenProviderFactory>(
+            sp => new GoogleCloudSqlTokenProviderFactory(
+                sp.GetRequiredService<ILoggerFactory>(), sp.GetService<TimeProvider>() ?? TimeProvider.System)));
         return services;
     }
 

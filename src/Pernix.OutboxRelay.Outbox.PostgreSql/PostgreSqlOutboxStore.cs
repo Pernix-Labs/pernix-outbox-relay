@@ -50,9 +50,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
     private readonly string outboxName;
     private readonly string configuredTable;
     private readonly OrderingMode mode;
-    private readonly string sessionConnectionString;
-    private readonly string validationConnectionString;
-    private readonly string statsConnectionString;
+    private readonly PostgreSqlDataSources dataSources;
     private readonly ConcurrentDictionary<TableIdentity, string> tableOwners;
     private readonly ConcurrentDictionary<LockKeyIdentity, string> lockKeyOwners;
 
@@ -60,21 +58,19 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
         string outboxName,
         string configuredTable,
         OrderingMode mode,
-        string sessionConnectionString,
-        string validationConnectionString,
-        string statsConnectionString,
+        PostgreSqlDataSources dataSources,
         ConcurrentDictionary<TableIdentity, string> tableOwners,
         ConcurrentDictionary<LockKeyIdentity, string> lockKeyOwners)
     {
         this.outboxName = outboxName;
         this.configuredTable = configuredTable;
         this.mode = mode;
-        this.sessionConnectionString = sessionConnectionString;
-        this.validationConnectionString = validationConnectionString;
-        this.statsConnectionString = statsConnectionString;
+        this.dataSources = dataSources;
         this.tableOwners = tableOwners;
         this.lockKeyOwners = lockKeyOwners;
     }
+
+    internal PostgreSqlDataSources DataSources => dataSources;
 
     // Test hook: qualified catalog calls cannot be shadowed, so tests stand in for a standby here.
     internal Func<bool, bool> InRecovery { get; set; } = static inRecovery => inRecovery;
@@ -115,7 +111,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
             throw Invalid($"role lacks privileges: {string.Join(", ", privileges)}");
         }
 
-        var database = DatabaseIdentity.Of(row.ServerAddress, row.ServerPort, row.Database, validationConnectionString);
+        var database = DatabaseIdentity.Of(row.ServerAddress, row.ServerPort, row.Database, dataSources.ValidationConnectionString);
         var tableOwner = tableOwners.GetOrAdd(new TableIdentity(database, row.QualifiedTable), outboxName);
         if (!string.Equals(tableOwner, outboxName, StringComparison.Ordinal))
         {
@@ -133,8 +129,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
             outboxName,
             row.QualifiedTable,
             mode,
-            sessionConnectionString,
-            statsConnectionString,
+            dataSources,
             partitioned: row.RelKind == "p",
             inRecovery => InRecovery(inRecovery));
     }
@@ -142,7 +137,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
     private async Task<ValidationRow> QueryValidationRowAsync(CancellationToken ct)
     {
         var (connection, row) = await OpenAndRunAsync(
-            validationConnectionString,
+            dataSources.ValidationAsync,
             c => c.QuerySingleAsync<ValidationRow>(new CommandDefinition(
                 ValidateSql, new { table = configuredTable, columns = RequiredColumns }, commandTimeout: PostgreSqlSessionSettings.DeadlineSeconds)),
             ValidationFailure,
@@ -152,18 +147,19 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
     }
 
     internal static async Task<(NpgsqlConnection Connection, T Result)> OpenAndRunAsync<T>(
-        string connectionString,
+        Func<CancellationToken, ValueTask<NpgsqlDataSource>> source,
         Func<NpgsqlConnection, Task<T>> command,
         Func<Exception, Task, Exception> failure,
         CancellationToken ct)
     {
-        // Open and command share one wall-clock deadline.
+        // Data source, open and command share one wall-clock deadline.
         var started = Stopwatch.GetTimestamp();
-        var connection = new NpgsqlConnection(connectionString);
-        Task inFlight = connection.OpenAsync(CancellationToken.None);
+        var opening = new Opening();
+        Task inFlight = opening.OpenAsync(source);
         try
         {
             await inFlight.WaitAsync(PostgreSqlSessionSettings.Deadline, ct).ConfigureAwait(false);
+            var connection = opening.Connection!;
             var running = command(connection);
             inFlight = running;
             var remaining = PostgreSqlSessionSettings.Deadline - Stopwatch.GetElapsedTime(started);
@@ -171,7 +167,7 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
         }
         catch (Exception ex)
         {
-            await PostgreSqlCommands.DisposeAsync(connection, PostgreSqlCommands.Abandon(inFlight)).ConfigureAwait(false);
+            await DisposeAsync(opening, inFlight).ConfigureAwait(false);
 
             if (ct.IsCancellationRequested)
             {
@@ -180,6 +176,27 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
 
             throw failure(ex, inFlight);
         }
+    }
+
+    private static async Task DisposeAsync(Opening opening, Task inFlight)
+    {
+        var abandoned = PostgreSqlCommands.Abandon(inFlight);
+        if (inFlight.IsCompleted)
+        {
+            if (opening.Connection is { } connection)
+            {
+                await PostgreSqlCommands.DisposeAsync(connection, abandoned).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        // The connection may be created after the deadline, so it is read once the open settles.
+        _ = PostgreSqlCommands.Abandon(abandoned.ContinueWith(
+            _ => opening.Connection is { } late ? late.DisposeAsync().AsTask() : Task.CompletedTask,
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default).Unwrap());
     }
 
     // A server error such as a rejected password or a table name PostgreSQL refuses is a setting to fix, not an outage.
@@ -198,6 +215,19 @@ public sealed class PostgreSqlOutboxStore : IOutboxStore
 
     private OutboxValidationException Invalid(string problem) =>
         new($"Outboxes[{outboxName}]: table '{configuredTable}' {problem}");
+
+    private sealed class Opening
+    {
+        public NpgsqlConnection? Connection { get; private set; }
+
+        public async Task OpenAsync(Func<CancellationToken, ValueTask<NpgsqlDataSource>> source)
+        {
+            var dataSource = await source(CancellationToken.None).ConfigureAwait(false);
+            var connection = dataSource.CreateConnection();
+            Connection = connection;
+            await connection.OpenAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
 
     private sealed class ValidationRow
     {

@@ -78,8 +78,14 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     }
 
     private ApplicationDefaultAccessTokenSource Source(
-        GoogleCredential credential, bool resolveAccountEmail = true, string[]? scopes = null, TimeProvider? time = null, ILogger? logger = null) =>
-        new(scopes, resolveAccountEmail, time ?? TimeProvider.System, logger ?? NullLogger.Instance,
+        GoogleCredential credential,
+        bool resolveAccountEmail = true,
+        string[]? scopes = null,
+        TimeProvider? time = null,
+        ILogger? logger = null,
+        string defaultScope = GoogleManagedKafkaOptions.DefaultScope,
+        bool requireOAuthAccessToken = false) =>
+        new(scopes, defaultScope, resolveAccountEmail, requireOAuthAccessToken, time ?? TimeProvider.System, logger ?? NullLogger.Instance,
             _ => Task.FromResult(credential), new Uri(baseUrl + EmailPath));
 
     private GoogleCredential Compute() =>
@@ -142,7 +148,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     public async Task Email_failure_reports_status_only()
     {
         using var source = new ApplicationDefaultAccessTokenSource(
-            null, true, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()), new Uri(baseUrl + "/missing"));
+            null, GoogleManagedKafkaOptions.DefaultScope, true, false, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()), new Uri(baseUrl + "/missing"));
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(() => source.GetAsync(CancellationToken.None).AsTask());
 
@@ -222,6 +228,53 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
         Assert.Empty(requests);
     }
 
+    [Fact]
+    public async Task Cloud_sql_default_scope_reaches_the_token_request()
+    {
+        using var source = Source(Compute(), defaultScope: GoogleCloudSqlOptions.DefaultScope, requireOAuthAccessToken: true);
+
+        await source.GetAsync(CancellationToken.None);
+
+        var tokenRequest = Assert.Single(requests, r => r.Path == ComputeTokenPath);
+        Assert.Contains(GoogleCloudSqlOptions.DefaultScope, tokenRequest.Query, StringComparison.Ordinal);
+        Assert.DoesNotContain(GoogleManagedKafkaOptions.DefaultScope, tokenRequest.Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OAuth_guard_exchanges_self_signed_jwt_key_at_the_token_endpoint()
+    {
+        using var rsa = RSA.Create(2048);
+        var account = new ServiceAccountCredential(
+            new ServiceAccountCredential.Initializer(FakeEmail, baseUrl + OAuthTokenPath) { UseJwtAccessWithScopes = true }
+                .FromPrivateKey(rsa.ExportPkcs8PrivateKeyPem()));
+        using var source = Source(
+            GoogleCredential.FromServiceAccountCredential(account), defaultScope: GoogleCloudSqlOptions.DefaultScope, requireOAuthAccessToken: true);
+        var before = DateTimeOffset.UtcNow;
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(FakeAccessToken, token.AccessToken);
+        Assert.Equal(FakeEmail, token.AccountEmail);
+        Assert.InRange(token.ExpiresAt, before.AddSeconds(3599 - 5), DateTimeOffset.UtcNow.AddSeconds(3599 + 5));
+        Assert.Single(requests, r => r.Path == OAuthTokenPath);
+    }
+
+    [Fact]
+    public async Task Without_the_guard_self_signed_jwt_key_stays_local()
+    {
+        using var rsa = RSA.Create(2048);
+        var account = new ServiceAccountCredential(
+            new ServiceAccountCredential.Initializer(FakeEmail, baseUrl + OAuthTokenPath) { UseJwtAccessWithScopes = true }
+                .FromPrivateKey(rsa.ExportPkcs8PrivateKeyPem()));
+        using var source = Source(GoogleCredential.FromServiceAccountCredential(account), resolveAccountEmail: false);
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.NotEqual(FakeAccessToken, token.AccessToken);
+        Assert.NotNull(ApplicationDefaultAccessTokenSource.JwtExpiryOf(token.AccessToken));
+        Assert.Empty(requests);
+    }
+
     [Theory]
     [InlineData("ya29.opaque-oauth-token")]
     [InlineData("a.b.c")]
@@ -237,7 +290,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     {
         var calls = 0;
         using var source = new ApplicationDefaultAccessTokenSource(
-            null, true, TimeProvider.System, NullLogger.Instance,
+            null, GoogleManagedKafkaOptions.DefaultScope, true, false, TimeProvider.System, NullLogger.Instance,
             _ => ++calls == 1 ? throw new InvalidOperationException("no ADC") : Task.FromResult(Compute()),
             new Uri(baseUrl + EmailPath));
 

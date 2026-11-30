@@ -14,8 +14,7 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
     private readonly string outboxName;
     private readonly string qualifiedTable;
     private readonly OrderingMode mode;
-    private readonly string sessionConnectionString;
-    private readonly string statsConnectionString;
+    private readonly PostgreSqlDataSources dataSources;
     private readonly Func<bool, bool> inRecovery;
     private readonly CommandDefinition statsCommand;
 
@@ -23,16 +22,14 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
         string outboxName,
         string qualifiedTable,
         OrderingMode mode,
-        string sessionConnectionString,
-        string statsConnectionString,
+        PostgreSqlDataSources dataSources,
         bool partitioned,
         Func<bool, bool> inRecovery)
     {
         this.outboxName = outboxName;
         this.qualifiedTable = qualifiedTable;
         this.mode = mode;
-        this.sessionConnectionString = sessionConnectionString;
-        this.statsConnectionString = statsConnectionString;
+        this.dataSources = dataSources;
         this.inRecovery = inRecovery;
         StatsSql = BuildStatsSql(qualifiedTable, mode, partitioned);
         statsCommand = new CommandDefinition(
@@ -41,10 +38,12 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
 
     internal string StatsSql { get; }
 
+    internal PostgreSqlDataSources DataSources => dataSources;
+
     public async Task<IOutboxSession> OpenSessionAsync(CancellationToken ct)
     {
         var (connection, recovering) = await PostgreSqlOutboxStore.OpenAndRunAsync(
-            sessionConnectionString,
+            dataSources.SessionAsync,
             c => c.ExecuteScalarAsync<bool>(new CommandDefinition(OpenSql, commandTimeout: PostgreSqlSessionSettings.DeadlineSeconds)),
             (ex, inFlight) => Unreachable(PostgreSqlOutboxStore.Reason(ex, inFlight)),
             ct).ConfigureAwait(false);
@@ -61,7 +60,7 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
     public async Task<OutboxStats> GetStatsAsync(CancellationToken ct)
     {
         var (connection, row) = await PostgreSqlOutboxStore.OpenAndRunAsync(
-            statsConnectionString,
+            dataSources.StatsAsync,
             c => c.QuerySingleAsync<StatsRow>(statsCommand),
             (ex, inFlight) =>
             {
@@ -72,7 +71,7 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
 
         if (inRecovery(row.InRecovery))
         {
-            NpgsqlConnection.ClearPool(connection);
+            ClearStatsPool();
             await connection.DisposeAsync().ConfigureAwait(false);
             throw StatsUnavailable("read-only standby");
         }
@@ -141,11 +140,7 @@ public sealed class PostgreSqlValidatedOutboxStore : IValidatedOutboxStore
     }
 
     // A failed or standby read must not leave its connection pooled. Clearing also closes one returned later.
-    private void ClearStatsPool()
-    {
-        using var connection = new NpgsqlConnection(statsConnectionString);
-        NpgsqlConnection.ClearPool(connection);
-    }
+    private void ClearStatsPool() => dataSources.ClearStats();
 
     private OutboxDatabaseUnreachableException Unreachable(string reason) =>
         new($"Outboxes[{outboxName}]: database unreachable ({reason})");
