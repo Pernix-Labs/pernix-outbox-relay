@@ -42,3 +42,5 @@ run: run_1fcfef477b04
 - 2026-11-30T08:51:58Z gate — ask gate_44e19de01e4f on task_338864f675e7 (status completed): PR verdict https://github.com/Pernix-Labs/pernix-outbox-relay/pull/12
 - 2026-11-30T09:02:15Z gate — PR verdict review-comments (foreman): README release status must be version-free (point to GitHub Releases, nuget.org, GHCR; keep Release docs link); 1-day max and both low notes approved as-is
 - 2026-11-30T09:02:49Z gate — rework e29ead3 (README version-free); ask gate_54f3cbdd6588 on task_338864f675e7 (status completed): PR updated verdict
+- 2026-11-30T09:11:16Z gate — PR verdict review-comments (foreman): no GitHub Releases exist, point README at tags page; check other /releases links (C grep: README.md:149 is the only one outside specs)
+- 2026-11-30T09:11:48Z gate — rework 552da16 (README links tags page); ask gate_08af5250e716 on task_338864f675e7 (status completed): PR updated verdict
