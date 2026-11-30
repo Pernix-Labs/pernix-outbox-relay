@@ -39,6 +39,8 @@ public sealed partial class DeliveryTermTests : IDisposable
     private ScopedDelivery? scoped;
     private HeldRecorder? recorder;
     private DateTimeOffset? disposeBound;
+    private RelayStopBudget? stopBudget;
+    private IOutboxSession? runSession;
 
     public DeliveryTermTests()
     {
@@ -538,7 +540,7 @@ public sealed partial class DeliveryTermTests : IDisposable
         await StartAsync();
         await AdvanceAsync(TimeSpan.FromSeconds(1));
 
-        ExpectDisposeBound(time.GetUtcNow() + DeliveryTerm.StopFinalDeadline);
+        ExpectDisposeBound(time.GetUtcNow() + RelayStopBudget.Default.FinalDeadline);
         await ActAsync(stopping.Cancel);
         await AdvanceAsync(TimeSpan.FromSeconds(24.9));
         await WaitUntilAsync(() => destination.DisposeBlocked && deadLetter.DisposeBlocked);
@@ -702,7 +704,7 @@ public sealed partial class DeliveryTermTests : IDisposable
         await StartAsync();
         await AdvanceAsync(TimeSpan.FromSeconds(1));
 
-        ExpectDisposeBound(time.GetUtcNow() + DeliveryTerm.StopFinalDeadline);
+        ExpectDisposeBound(time.GetUtcNow() + RelayStopBudget.Default.FinalDeadline);
         await ActAsync(stopping.Cancel);
         await AdvanceAsync(TimeSpan.FromSeconds(24.9));
         await WaitUntilAsync(() => destination.DisposeBlocked);
@@ -722,7 +724,7 @@ public sealed partial class DeliveryTermTests : IDisposable
         await StartAsync();
         await AdvanceAsync(TimeSpan.FromSeconds(1));
         var t0 = time.GetUtcNow();
-        ExpectDisposeBound(t0 + DeliveryTerm.StopFinalDeadline);
+        ExpectDisposeBound(t0 + RelayStopBudget.Default.FinalDeadline);
         await ActAsync(stopping.Cancel);
         await AdvanceAsync(TimeSpan.FromSeconds(2));
 
@@ -734,7 +736,7 @@ public sealed partial class DeliveryTermTests : IDisposable
         });
 
         // Dispose starts on the thread pool, so the commit block alone does not prove it has begun.
-        await WaitUntilAsync(() => destination.DisposeBlocked && time.HasActiveTimerDueAt(t0 + DeliveryTerm.StopFinalDeadline));
+        await WaitUntilAsync(() => destination.DisposeBlocked && time.HasActiveTimerDueAt(t0 + RelayStopBudget.Default.FinalDeadline));
         Assert.Equal(TimeSpan.FromSeconds(4), Now);
         Assert.True(session.Blocked);
         await AdvanceAsync(TimeSpan.FromSeconds(21.9));
@@ -849,15 +851,12 @@ public sealed partial class DeliveryTermTests : IDisposable
             session.CommitGate = gate;
         });
         Assert.True(session.Blocked);
-        await WaitUntilAsync(() => time.HasActiveTimerDueAt(t0 + DeliveryTerm.StopFinalDeadline));
+        await WaitUntilAsync(() => time.HasActiveTimerDueAt(t0 + RelayStopBudget.Default.FinalDeadline));
 
         await AdvanceAsync(TimeSpan.FromSeconds(22));
         Assert.IsType<DeliveryTermResult.Stopped>(await WaitForTermAsync());
         Assert.Contains("left 250 delivered", Assert.Single(logger.WithEvent(115)).Message, StringComparison.Ordinal);
-        var ended = Assert.Single(logger.WithEvent(116));
-        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Debug, ended.Level);
-        Assert.Contains("stop commit and dispose", ended.Message, StringComparison.Ordinal);
-        Assert.EndsWith("TimeoutException", ended.Message, StringComparison.Ordinal);
+        Assert.Empty(logger.WithEvent(116));
 
         session.CommitGate = null;
         gate.SetResult();
@@ -1515,8 +1514,9 @@ public sealed partial class DeliveryTermTests : IDisposable
             status,
             time,
             logger,
-            withDeadLetter ? new DeadLetterTarget(DeadLetterName, () => deadLetter) : null);
-        term = sut.RunAsync(session, stopping.Token);
+            withDeadLetter ? new DeadLetterTarget(DeadLetterName, () => deadLetter) : null,
+            stopBudget);
+        term = sut.RunAsync(runSession ?? session, stopping.Token);
         await WaitUntilAsync(() => time.Active > 0 || Settled());
     }
 
@@ -1563,7 +1563,7 @@ public sealed partial class DeliveryTermTests : IDisposable
     private bool Settled() =>
         Term.IsCompleted
         || session.Blocked
-        || ((destination.DisposeBlocked || deadLetter.DisposeBlocked) && disposeBound is { } due && time.HasActiveTimerDueAt(due));
+        || ((destination.DisposeBlocked || deadLetter.DisposeBlocked) && disposeBound is { } due && time.HasActiveTimerDueWithin(due, TimeSpan.FromMilliseconds(1)));
 
     private async Task<DeliveryTermResult> WaitForTermAsync() =>
         await Term.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -1726,6 +1726,7 @@ public sealed partial class DeliveryTermTests : IDisposable
 
     // Counts timers so a test advances only once the term is idle on its next wait.
     // Due instants let a test wait for one specific timer.
+    // The stop guard's CancellationTokenSource timer is not a wait, so it is left out.
     private sealed class TermClock : FakeTimeProvider
     {
         private readonly ConcurrentDictionary<TrackedTimer, DateTimeOffset> due = new();
@@ -1752,8 +1753,26 @@ public sealed partial class DeliveryTermTests : IDisposable
             return false;
         }
 
+        public bool HasActiveTimerDueWithin(DateTimeOffset at, TimeSpan early)
+        {
+            foreach (var entry in due)
+            {
+                if (entry.Value <= at && entry.Value > at - early)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
+            if (state is CancellationTokenSource)
+            {
+                return base.CreateTimer(callback, state, dueTime, period);
+            }
+
             var tracked = new TrackedTimer(this);
             tracked.Inner = base.CreateTimer(
                 s =>
@@ -1848,7 +1867,7 @@ public sealed partial class DeliveryTermTests : IDisposable
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            if (dueTime == Timeout.InfiniteTimeSpan)
+            if (dueTime == Timeout.InfiniteTimeSpan && state is not CancellationTokenSource)
             {
                 idle.Enqueue((callback, state));
             }

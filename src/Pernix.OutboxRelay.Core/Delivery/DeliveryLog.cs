@@ -16,11 +16,11 @@ internal static partial class DeliveryLog
     [LoggerMessage(EventId = 113, Level = LogLevel.Error, Message = "Send failed unexpectedly for outbox {Outbox}: {ExceptionType}")]
     public static partial void DeliverySendFailed(this ILogger logger, string outbox, string exceptionType);
 
-    [LoggerMessage(EventId = 114, Level = LogLevel.Warning, Message = "Stop abandoned {InFlight} in-flight sends for outbox {Outbox}")]
-    public static partial void DeliveryStopAbandoned(this ILogger logger, string outbox, int inFlight);
+    [LoggerMessage(EventId = 114, Level = LogLevel.Warning, Message = "Stop abandoned {InFlight} in-flight sends for outbox {Outbox} at drain deadline T0 + {Deadline} (stop budget {StopBudget}); rows stay in the table for redelivery")]
+    public static partial void DeliveryStopAbandoned(this ILogger logger, string outbox, int inFlight, TimeSpan deadline, TimeSpan stopBudget);
 
-    [LoggerMessage(EventId = 115, Level = LogLevel.Warning, Message = "Stop left {Uncommitted} delivered messages uncommitted for outbox {Outbox}")]
-    public static partial void DeliveryStopCommitIncomplete(this ILogger logger, string outbox, int uncommitted);
+    [LoggerMessage(EventId = 115, Level = LogLevel.Warning, Message = "Stop left {Uncommitted} delivered messages uncommitted for outbox {Outbox} at final deadline T0 + {Deadline} (stop budget {StopBudget}); rows stay in the table for redelivery")]
+    public static partial void DeliveryStopCommitIncomplete(this ILogger logger, string outbox, int uncommitted, TimeSpan deadline, TimeSpan stopBudget);
 
     [LoggerMessage(EventId = 116, Level = LogLevel.Debug, Message = "Bounded wait on {Step} for outbox {Outbox} abandoned: {ExceptionType}")]
     public static partial void DeliveryWaitAbandoned(this ILogger logger, string outbox, string step, string exceptionType);
@@ -51,4 +51,7 @@ internal static partial class DeliveryLog
 
     [LoggerMessage(EventId = 125, Level = LogLevel.Warning, Message = "Message {Id} of outbox {Outbox} held: destination {Destination} does not accept route {Route}")]
     public static partial void MessageHeld(this ILogger logger, string outbox, string destination, long id, string route);
+
+    [LoggerMessage(EventId = 134, Level = LogLevel.Warning, Message = "Stop left destination {Destination} of outbox {Outbox} disposing at final deadline T0 + {Deadline} (stop budget {StopBudget}); unsent messages are discarded and their rows stay in the table for redelivery")]
+    public static partial void DeliveryStopDisposeIncomplete(this ILogger logger, string outbox, string destination, TimeSpan deadline, TimeSpan stopBudget);
 }
