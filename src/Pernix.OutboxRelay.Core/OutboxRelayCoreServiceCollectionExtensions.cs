@@ -5,6 +5,8 @@ using Pernix.OutboxRelay.Core.Stats;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Pernix.OutboxRelay.Core;
 
@@ -22,7 +24,15 @@ public static class OutboxRelayCoreServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
 
         services.AddHostedService<RelayStartupValidator>();
-        services.AddHostedService<OutboxWorkerService>();
+        services.AddHostedService(sp => new OutboxWorkerService(
+            sp.GetRequiredService<ValidatedOutboxes>(),
+            sp.GetRequiredService<OutboxRuntimeState>(),
+            sp.GetRequiredService<ILeadershipJitter>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<OutboxWorkerService>>())
+        {
+            Lifetime = sp.GetService<IHostApplicationLifetime>(),
+        });
         services.AddHostedService<OutboxStatsService>();
         services.AddHostedService<LeaderGaugeRegistration>();
         return services;

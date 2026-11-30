@@ -12,6 +12,7 @@ public sealed class OutboxWorkerTests : IDisposable
     private const string SentinelConnectionString = "Host=sentinel-db;Password=sentinel-secret-7f3a";
     private static readonly TimeSpan Step = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan RetryWait = TimeSpan.FromSeconds(0.5);
+    private static readonly TimeSpan Close = RelayStopBudget.Default.CloseDeadline;
 
     private readonly WorkerClock time = new();
     private readonly FakeOutboxStore store;
@@ -375,22 +376,22 @@ public sealed class OutboxWorkerTests : IDisposable
 
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
         Assert.True(session.DisposeStarted);
 
-        await AdvanceAsync(TimeSpan.FromSeconds(26.9));
+        await AdvanceAsync(Close - Step);
         Assert.False(Loop.IsCompleted);
         Assert.True(status.IsLeader);
 
         await AdvanceAsync(Step);
         await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        Assert.Equal(t0 + TimeSpan.FromSeconds(27), store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.True(Loop.IsCompletedSuccessfully);
         Assert.False(status.IsLeader);
         Assert.Empty(logger.WithEvent(103));
         var entry = Assert.Single(logger.WithEvent(107));
-        Assert.Equal("Leadership release pending for outbox Orders: session close abandoned at stop deadline", entry.Message);
+        Assert.Equal("Leadership release pending for outbox Orders: session close abandoned at stop deadline T0 + 00:00:27 (stop budget 00:00:27)", entry.Message);
         session.DisposeGate.SetResult();
     }
 
@@ -406,15 +407,15 @@ public sealed class OutboxWorkerTests : IDisposable
 
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
 
-        await AdvanceAsync(TimeSpan.FromSeconds(26.9));
+        await AdvanceAsync(Close - Step);
         Assert.False(Loop.IsCompleted);
 
         await AdvanceAsync(Step);
         await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        Assert.Equal(t0 + TimeSpan.FromSeconds(27), store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.True(Loop.IsCompletedSuccessfully);
         Assert.Empty(logger.WithEvent(107));
         session.DisposeGate.SetResult();
@@ -434,15 +435,15 @@ public sealed class OutboxWorkerTests : IDisposable
         // The lock's callback runs before the worker's stop registration, so the worker reaches its close unstamped.
         var mark = time.Created;
         await Task.Run(stopping.Cancel, TestContext.Current.CancellationToken);
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
 
-        await AdvanceAsync(TimeSpan.FromSeconds(26.9));
+        await AdvanceAsync(Close - Step);
         Assert.False(Loop.IsCompleted);
 
         await AdvanceAsync(Step);
         await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        Assert.Equal(t0 + TimeSpan.FromSeconds(27), store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.True(Loop.IsCompletedSuccessfully);
         session.DisposeGate.SetResult();
     }
@@ -462,18 +463,152 @@ public sealed class OutboxWorkerTests : IDisposable
 
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
 
-        await AdvanceAsync(TimeSpan.FromSeconds(26.9));
+        await AdvanceAsync(Close - Step);
         Assert.False(Loop.IsCompleted);
 
         await AdvanceAsync(Step);
         await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-        Assert.Equal(t0 + TimeSpan.FromSeconds(27), store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.True(Loop.IsCompletedSuccessfully);
         Assert.Single(store.Sessions);
         session.DisposeGate.SetResult();
+    }
+
+    [Theory]
+    [InlineData(27)]
+    [InlineData(9)]
+    [InlineData(8)]
+    public async Task Stopping_leader_with_hung_session_close_returns_at_T0_plus_stop_budget(int seconds)
+    {
+        var budget = TimeSpan.FromSeconds(seconds);
+        await StartAsync(new RelayStopBudget(budget));
+        await AdvanceAsync(TimeSpan.FromSeconds(1));
+        var session = store.CurrentSession;
+        session.DisposeGate = new TaskCompletionSource();
+        var t0 = store.Now;
+
+        var mark = time.Created;
+        await stopping.CancelAsync();
+        await time.WaitForTimerAsync(budget, mark);
+
+        await AdvanceAsync(budget - Step);
+        Assert.False(Loop.IsCompleted);
+        Assert.True(status.IsLeader);
+
+        await AdvanceAsync(Step);
+        await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(t0 + budget, store.Now);
+        Assert.False(status.IsLeader);
+        var entry = Assert.Single(logger.WithEvent(107));
+        Assert.Equal($"Leadership release pending for outbox Orders: session close abandoned at stop deadline T0 + 00:00:{seconds:00} (stop budget 00:00:{seconds:00})", entry.Message);
+        session.DisposeGate.SetResult();
+    }
+
+    [Theory]
+    [InlineData(27)]
+    [InlineData(9)]
+    [InlineData(8)]
+    public async Task Stop_mid_loss_dispose_recaps_hung_close_at_T0_plus_stop_budget(int seconds)
+    {
+        var budget = TimeSpan.FromSeconds(seconds);
+        await StartAsync(new RelayStopBudget(budget));
+        await AdvanceAsync(TimeSpan.FromSeconds(1));
+        var session = store.CurrentSession;
+        session.DisposeGate = new TaskCompletionSource();
+
+        session.SignalLost();
+        await WorkerClock.WaitUntilAsync(() => session.DisposeStarted);
+        var t0 = store.Now;
+
+        var mark = time.Created;
+        await stopping.CancelAsync();
+        await time.WaitForTimerAsync(budget, mark);
+
+        await AdvanceAsync(budget - Step);
+        Assert.False(Loop.IsCompleted);
+
+        await AdvanceAsync(Step);
+        await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.Equal(t0 + budget, store.Now);
+        Assert.True(Loop.IsCompletedSuccessfully);
+        Assert.Single(store.Sessions);
+        session.DisposeGate.SetResult();
+    }
+
+    public enum NonLeaderStopPoint
+    {
+        OpenSession,
+        TryLock,
+        RetryDelay,
+    }
+
+    [Theory]
+    [InlineData(27, NonLeaderStopPoint.OpenSession)]
+    [InlineData(9, NonLeaderStopPoint.OpenSession)]
+    [InlineData(8, NonLeaderStopPoint.OpenSession)]
+    [InlineData(27, NonLeaderStopPoint.TryLock)]
+    [InlineData(9, NonLeaderStopPoint.TryLock)]
+    [InlineData(8, NonLeaderStopPoint.TryLock)]
+    [InlineData(27, NonLeaderStopPoint.RetryDelay)]
+    [InlineData(9, NonLeaderStopPoint.RetryDelay)]
+    [InlineData(8, NonLeaderStopPoint.RetryDelay)]
+    public async Task Non_leader_stop_ends_by_T0_plus_stop_budget(int seconds, NonLeaderStopPoint point)
+    {
+        var budget = TimeSpan.FromSeconds(seconds);
+        var hangingOpen = new HangingOpenStore();
+        IValidatedOutboxStore workerStore = point == NonLeaderStopPoint.OpenSession ? hangingOpen : store;
+        store.LockHangsUntilCancelled = point == NonLeaderStopPoint.TryLock;
+        if (point == NonLeaderStopPoint.RetryDelay)
+        {
+            store.OpenFailure = new OutboxDatabaseUnreachableException("Outboxes[Orders]: database unreachable (timeout)");
+        }
+
+        var worker = new OutboxWorker(Validated(Outbox, workerStore, factory), status, state, new FixedJitter(TimeSpan.Zero), time, logger)
+        {
+            StopBudget = new RelayStopBudget(budget),
+        };
+        loop = worker.RunAsync(stopping.Token);
+        switch (point)
+        {
+            case NonLeaderStopPoint.OpenSession:
+                await WorkerClock.WaitUntilAsync(() => hangingOpen.Opening);
+                break;
+            case NonLeaderStopPoint.TryLock:
+                Assert.Single(store.CurrentSession.LockAttempts);
+                store.CurrentSession.DisposeGate = new TaskCompletionSource();
+                break;
+            case NonLeaderStopPoint.RetryDelay:
+                await WorkerClock.WaitUntilAsync(() => time.Active > 0);
+                Assert.Single(store.OpenAttempts);
+                break;
+        }
+
+        var t0 = store.Now;
+        var mark = time.Created;
+        await Task.Run(stopping.Cancel, TestContext.Current.CancellationToken);
+        if (point == NonLeaderStopPoint.TryLock)
+        {
+            await time.WaitForTimerAsync(budget, mark);
+            await AdvanceAsync(budget - Step);
+            Assert.False(Loop.IsCompleted);
+            await AdvanceAsync(Step);
+        }
+
+        await Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.True(Loop.IsCompletedSuccessfully);
+        Assert.Equal(point == NonLeaderStopPoint.TryLock ? t0 + budget : t0, store.Now);
+        Assert.False(status.IsLeader);
+        Assert.Empty(logger.WithEvent(107));
+        if (point == NonLeaderStopPoint.TryLock)
+        {
+            store.CurrentSession.DisposeGate!.SetResult();
+        }
     }
 
     [Fact]
@@ -656,9 +791,9 @@ public sealed class OutboxWorkerTests : IDisposable
 
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
 
-        await AdvanceAsync(TimeSpan.FromSeconds(26.9));
+        await AdvanceAsync(Close - Step);
         Assert.False(Loop.IsCompleted);
         Assert.True(status.IsLeader);
 
@@ -666,11 +801,11 @@ public sealed class OutboxWorkerTests : IDisposable
         var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         Assert.Equal("bug", fault.Message);
-        Assert.Equal(t0 + TimeSpan.FromSeconds(27), store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.False(status.IsLeader);
         Assert.Empty(logger.WithEvent(103));
         var entry = Assert.Single(logger.WithEvent(107));
-        Assert.Equal("Leadership release pending for outbox Orders: session close abandoned at stop deadline", entry.Message);
+        Assert.Equal("Leadership release pending for outbox Orders: session close abandoned at stop deadline T0 + 00:00:27 (stop budget 00:00:27)", entry.Message);
         session.DisposeGate!.SetResult();
     }
 
@@ -682,7 +817,7 @@ public sealed class OutboxWorkerTests : IDisposable
 
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(TimeSpan.FromSeconds(27), mark);
+        await time.WaitForTimerAsync(Close, mark);
 
         await AdvanceAsync(TimeSpan.FromSeconds(5));
         session.DisposeGate!.SetResult();
@@ -705,20 +840,20 @@ public sealed class OutboxWorkerTests : IDisposable
         // Registered before the worker's await, so it completes the dispose after the cap times out and before the worker handles it.
         time.TimerCreating = (dueTime, state) =>
         {
-            if (dueTime == OutboxWorker.StopCloseDeadline && state is Task cappedWait)
+            if (dueTime == Close && state is Task cappedWait)
             {
                 _ = cappedWait.ContinueWith(_ => session.DisposeGate!.TrySetResult(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         };
         var mark = time.Created;
         await stopping.CancelAsync();
-        await time.WaitForTimerAsync(OutboxWorker.StopCloseDeadline, mark);
+        await time.WaitForTimerAsync(Close, mark);
 
-        await Task.Run(() => AdvanceAsync(OutboxWorker.StopCloseDeadline), TestContext.Current.CancellationToken);
+        await Task.Run(() => AdvanceAsync(Close), TestContext.Current.CancellationToken);
         var fault = await Assert.ThrowsAsync<InvalidOperationException>(() => Loop.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         Assert.Equal("bug", fault.Message);
-        Assert.Equal(t0 + OutboxWorker.StopCloseDeadline, store.Now);
+        Assert.Equal(t0 + Close, store.Now);
         Assert.True(session.Disposed);
         Assert.False(status.IsLeader);
         Assert.Single(logger.WithEvent(103));
@@ -802,7 +937,7 @@ public sealed class OutboxWorkerTests : IDisposable
         await Task.Run(stop.Cancel, TestContext.Current.CancellationToken);
         if (!completeAtOutcome)
         {
-            await clock.WaitForTimerAsync(OutboxWorker.StopCloseDeadline, mark);
+            await clock.WaitForTimerAsync(Close, mark);
             gate.TrySetResult();
         }
 
@@ -812,7 +947,7 @@ public sealed class OutboxWorkerTests : IDisposable
         if (completeAtOutcome)
         {
             // The dispose outcome won, so the worker never started the stop-deadline wait.
-            Assert.DoesNotContain(OutboxWorker.StopCloseDeadline, clock.DueTimes.Skip(mark));
+            Assert.DoesNotContain(Close, clock.DueTimes.Skip(mark));
         }
 
         Assert.True(seamRan);
@@ -837,9 +972,12 @@ public sealed class OutboxWorkerTests : IDisposable
 
     private Task Loop => loop!;
 
-    private async Task StartAsync()
+    private async Task StartAsync(RelayStopBudget? stopBudget = null)
     {
-        var worker = new OutboxWorker(Validated(Outbox, store, factory, deadLetter: deadLetter), status, state, new FixedJitter(jitter), time, logger);
+        var worker = new OutboxWorker(Validated(Outbox, store, factory, deadLetter: deadLetter), status, state, new FixedJitter(jitter), time, logger)
+        {
+            StopBudget = stopBudget ?? RelayStopBudget.Default,
+        };
         loop = worker.RunAsync(stopping.Token);
         await WorkerClock.WaitUntilAsync(() => time.Active > 0 || Settled());
     }
@@ -853,4 +991,22 @@ public sealed class OutboxWorkerTests : IDisposable
     private Task AdvanceAsync(TimeSpan total) => time.AdvanceAsync(total, Step, Settled);
 
     private bool Settled() => loop is { IsCompleted: true } || store.Sessions.Any(s => s.DisposeStarted && !s.Disposed);
+
+    // OpenSessionAsync that hangs until the stop token cancels it.
+    private sealed class HangingOpenStore : IValidatedOutboxStore
+    {
+        private volatile bool opening;
+
+        public bool Opening => opening;
+
+        public Task<IOutboxSession> OpenSessionAsync(CancellationToken ct)
+        {
+            var pending = new TaskCompletionSource<IOutboxSession>();
+            ct.Register(() => pending.TrySetCanceled(ct));
+            opening = true;
+            return pending.Task;
+        }
+
+        public Task<OutboxStats> GetStatsAsync(CancellationToken ct) => Task.FromResult(default(OutboxStats));
+    }
 }

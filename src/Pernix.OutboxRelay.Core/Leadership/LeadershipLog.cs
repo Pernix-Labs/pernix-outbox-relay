@@ -24,4 +24,7 @@ public static partial class LeadershipLog
 
     [LoggerMessage(EventId = 107, Level = LogLevel.Warning, Message = "Leadership release pending for outbox {Outbox}: {Reason}")]
     public static partial void LeadershipReleasePending(this ILogger logger, string outbox, string reason);
+
+    [LoggerMessage(EventId = 133, Level = LogLevel.Information, Message = "Stop budget {StopBudget} for every outbox: drain until T0 + {Drain}, commits and dispose until T0 + {Final}, session close until T0 + {Close}")]
+    public static partial void StopBudgetConfigured(this ILogger logger, TimeSpan stopBudget, TimeSpan drain, TimeSpan final, TimeSpan close);
 }

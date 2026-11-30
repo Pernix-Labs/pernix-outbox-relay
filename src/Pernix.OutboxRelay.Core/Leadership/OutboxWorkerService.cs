@@ -11,13 +11,29 @@ public sealed class OutboxWorkerService(
     ILogger<OutboxWorkerService> logger) : IHostedService, IDisposable
 {
     private readonly CancellationTokenSource stopping = new();
+    private CancellationTokenRegistration lifetimeRegistration;
     private Task[] loops = [];
     private int disposed;
+
+    // Set by AddOutboxRelayCore. Null keeps T0 at StopAsync.
+    internal IHostApplicationLifetime? Lifetime { get; init; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var statuses = validatedOutboxes.Entries.Select(e => new OutboxRuntimeStatus(e.Options.Name!)).ToArray();
         state.SetOutboxes(statuses);
+
+        var stopBudget = validatedOutboxes.StopBudget;
+        if (!stopBudget.IsDefault)
+        {
+            logger.StopBudgetConfigured(stopBudget.Budget, stopBudget.DrainDeadline, stopBudget.FinalDeadline, stopBudget.CloseDeadline);
+        }
+
+        // T0 is ApplicationStopping, so services that stop before this one do not spend the stop budget.
+        if (Lifetime is { } lifetime)
+        {
+            lifetimeRegistration = lifetime.ApplicationStopping.Register(static s => ((CancellationTokenSource)s!).Cancel(), stopping);
+        }
 
         var stoppingToken = stopping.Token;
         loops = new Task[statuses.Length];
@@ -27,7 +43,10 @@ public sealed class OutboxWorkerService(
 
             // Initial due covers the start jitter (≤ 2 s) plus grace.
             status.ExpectProgress(OutboxWorker.StartDelayBound, timeProvider);
-            var worker = new OutboxWorker(validatedOutboxes.Entries[i], status, state, jitter, timeProvider, logger);
+            var worker = new OutboxWorker(validatedOutboxes.Entries[i], status, state, jitter, timeProvider, logger)
+            {
+                StopBudget = stopBudget,
+            };
             var loop = Task.Run(() => worker.RunAsync(stoppingToken), CancellationToken.None);
             _ = loop.ContinueWith(
                 t => logger.WorkerFaulted(status.Name, t.Exception!.GetBaseException()),
@@ -62,6 +81,7 @@ public sealed class OutboxWorkerService(
             return;
         }
 
+        lifetimeRegistration.Dispose();
         stopping.Cancel();
         stopping.Dispose();
     }

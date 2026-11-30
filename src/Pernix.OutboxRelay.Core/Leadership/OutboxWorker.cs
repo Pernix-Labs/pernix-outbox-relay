@@ -18,16 +18,16 @@ public sealed class OutboxWorker(
 
     // A session dispose unlocks under the command deadline, then closes.
     internal static readonly TimeSpan SessionDisposeBound = SessionCommandBound + SessionCommandBound;
-    internal static readonly TimeSpan StopCloseDeadline = TimeSpan.FromSeconds(27);
     private static readonly TimeSpan RetryBase = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan RetryPerHeldLock = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan RetryMax = TimeSpan.FromSeconds(5);
 
     private const string ReleasePendingReason = "lock may stay held until the server ends the backend (abandoned command, failed or timed-out unlock, broken connection or failed close)";
-    private const string CloseAbandonedReason = "session close abandoned at stop deadline";
 
     private readonly string outboxName = entry.Options.Name!;
     private long stopSignalTicks;
+
+    internal RelayStopBudget StopBudget { get; init; } = RelayStopBudget.Default;
 
     // Test-only seam, null in production: runs first in the stop-cancelled dispose wait's catch filter, to drive the stop/completion race.
     internal Action? BeforeDisposeOutcome { get; set; }
@@ -126,10 +126,11 @@ public sealed class OutboxWorker(
             status,
             timeProvider,
             logger,
-            deadLetter is null ? null : new DeadLetterTarget(deadLetter.Options.Name!, () => deadLetter.Create(context)));
+            deadLetter is null ? null : new DeadLetterTarget(deadLetter.Options.Name!, () => deadLetter.Create(context)),
+            StopBudget);
     }
 
-    // Dispose first, then stop leading. On stop the close is capped at T0 + 27 s and abandoned on expiry.
+    // Dispose first, then stop leading. On stop the close is capped at T0 + budget and abandoned on expiry.
     private async Task CloseAsync(IOutboxSession? session, DateTimeOffset? stopSignalAt, CancellationToken stoppingToken)
     {
         string? disposeFailure = null;
@@ -155,7 +156,7 @@ public sealed class OutboxWorker(
             }
             catch (TimeoutException) when (dispose is { IsCompleted: false })
             {
-                disposeFailure = CloseAbandonedReason;
+                disposeFailure = CloseAbandonedReason();
             }
             catch (TimeoutException) when (dispose is { IsCompleted: true })
             {
@@ -209,9 +210,12 @@ public sealed class OutboxWorker(
 
     private void StopLeading() => status.IsLeader = false;
 
+    private string CloseAbandonedReason() =>
+        $"session close abandoned at stop deadline T0 + {StopBudget.CloseDeadline:c} (stop budget {StopBudget.Budget:c})";
+
     private Task WaitStopCloseAsync(Task dispose, DateTimeOffset t0)
     {
-        var remaining = Positive(t0 + StopCloseDeadline - timeProvider.GetUtcNow());
+        var remaining = Positive(t0 + StopBudget.CloseDeadline - timeProvider.GetUtcNow());
         ExpectProgress(remaining);
         return dispose.WaitAsync(remaining, timeProvider);
     }
@@ -237,7 +241,7 @@ public sealed class OutboxWorker(
         }
     }
 
-    // LoseAsync and CloseAsync: wait for a session dispose; a stop that arrives mid-dispose caps the wait at T0 + 27 s.
+    // LoseAsync and CloseAsync: wait for a session dispose; a stop that arrives mid-dispose caps the wait at T0 + budget.
     private async Task AwaitSessionDisposeAsync(Task dispose, CancellationToken stoppingToken)
     {
         try

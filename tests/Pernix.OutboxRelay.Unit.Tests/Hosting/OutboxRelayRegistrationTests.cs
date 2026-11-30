@@ -27,7 +27,7 @@ public sealed class OutboxRelayRegistrationTests
     {
         var services = new ServiceCollection().AddOutboxRelay();
 
-        var hosted = services.Where(d => d.ServiceType == typeof(IHostedService)).Select(d => d.ImplementationType).ToArray();
+        var hosted = services.Where(d => d.ServiceType == typeof(IHostedService)).Select(d => d.ImplementationType ?? d.ImplementationFactory?.GetType().GenericTypeArguments[^1]).ToArray();
 
         Assert.Contains(typeof(RelayStartupValidator), hosted);
         Assert.Contains(typeof(OutboxWorkerService), hosted);
