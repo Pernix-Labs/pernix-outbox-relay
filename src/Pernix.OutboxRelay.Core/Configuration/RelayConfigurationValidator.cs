@@ -1,4 +1,5 @@
 using Pernix.OutboxRelay.Core.Abstractions;
+using Pernix.OutboxRelay.Core.Leadership;
 
 namespace Pernix.OutboxRelay.Core.Configuration;
 
@@ -140,6 +141,11 @@ public static class RelayConfigurationValidator
             {
                 failures.Add($"{path}.DeadLetter.Destination: names the outbox's own destination '{o.Destination}'");
             }
+        }
+
+        if (options.StopBudget is { } stopBudget && stopBudget < RelayStopBudget.MinimumBudget)
+        {
+            failures.Add($"{nameof(RelayOptions.StopBudget)}: must be at least {RelayStopBudget.MinimumBudget:c}");
         }
 
         // A setting the binder rejected is reported once, by the binder, not again as missing.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
 using Pernix.OutboxRelay.Core.Leadership;
@@ -101,6 +102,58 @@ public sealed class RelayStartupValidatorTests
         await StartingAsync();
 
         Assert.Equal(2, validatedOutboxes.Entries.Count);
+    }
+
+    [Theory]
+    [InlineData("00:00:08", "00:00:09", "8")]
+    [InlineData("00:00:09", "00:00:10", "9")]
+    [InlineData("00:00:04.5", "00:00:05.5000000", "4.5")]
+    public async Task Configured_stop_budget_needs_shutdown_timeout_one_second_longer(string budget, string minimum, string seconds)
+    {
+        settings["StopBudget"] = budget;
+        hostOptions.ShutdownTimeout = TimeSpan.Parse(minimum, CultureInfo.InvariantCulture) - TimeSpan.FromTicks(1);
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal([$"HostOptions.ShutdownTimeout: must be at least {minimum} to cover the {seconds} s stop budget"], ex.Failures);
+    }
+
+    [Theory]
+    [InlineData("00:00:08", "00:00:09")]
+    [InlineData("00:00:09", "00:00:10")]
+    public async Task Configured_stop_budget_passes_with_shutdown_timeout_one_second_longer(string budget, string shutdownTimeout)
+    {
+        settings["StopBudget"] = budget;
+        hostOptions.ShutdownTimeout = TimeSpan.Parse(shutdownTimeout, CultureInfo.InvariantCulture);
+
+        await StartingAsync();
+
+        Assert.Equal(new RelayStopBudget(TimeSpan.Parse(budget, CultureInfo.InvariantCulture)), validatedOutboxes.StopBudget);
+    }
+
+    [Fact]
+    public async Task Default_stop_budget_is_handed_to_the_workers()
+    {
+        await StartingAsync();
+
+        Assert.Equal(RelayStopBudget.Default, validatedOutboxes.StopBudget);
+    }
+
+    [Theory]
+    [InlineData("StopBudget", "8", "OutboxRelay.StopBudget: must be a duration in hh:mm:ss form")]
+    [InlineData("StopBudget", "00:00:03", "OutboxRelay.StopBudget: must be at least 00:00:04")]
+    [InlineData("StopBudget", "00:00:00", "OutboxRelay.StopBudget: must be at least 00:00:04")]
+    [InlineData("StopBudget", "-00:00:08", "OutboxRelay.StopBudget: must be at least 00:00:04")]
+    [InlineData("StopBudget:Drain", "00:00:05", "OutboxRelay.StopBudget: unknown setting 'Drain'")]
+    public async Task Invalid_stop_budget_reports_only_the_budget_failure(string key, string value, string expected)
+    {
+        settings[key] = value;
+        hostOptions.ShutdownTimeout = TimeSpan.FromSeconds(1);
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal([expected], ex.Failures);
+        Assert.Empty(provider.Stores);
     }
 
     [Fact]
