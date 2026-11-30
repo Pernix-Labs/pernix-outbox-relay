@@ -10,3 +10,36 @@ run: run_cbcea08e5d14
 - 2026-11-30T09:54:20Z gate — ask gate_2a04ef406436 on task_f4487630809b (status completed): tasks.md approval
 - 2026-11-30T09:54:48Z gate — tasks.md approve, conditional on: task 3 explicitly covers dead-letter producer refresh; task 6 adds dead-letter-over-OAUTHBEARER case; task 6 integration runs alone; allocation guard on an idle machine. Overload refinement accepted. Revision sent to Architect.
 - 2026-11-30T09:55:36Z gate — tasks.md approved: revision a03302c verified against foreman conditions (task 3 dead-letter refresh + unit test, task 6 test 8 dead-letter over OAUTHBEARER, task 6 runs alone, alloc guard idle)
+- 2026-11-30T09:55:38Z dag-materialized — 8 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_cbcea08e5d14/dag-map.json)
+- 2026-11-30T09:55:53Z note — phase tasks reset to completed after gate-resolve; dispatched coord 1 ctx_70de95cba849; Architect disposed
+- 2026-11-30T10:02:05Z worker_done — coord 1, sha 3a832e73b1deac6fe0ae5e1c2cd4d35643789255, Core token providers; +2 pinned registration tests updated; IDisposable added for DI sync dispose
+- 2026-11-30T10:02:05Z verify-minted — coord 1 round 1, task task_930d4df067f6
+- 2026-11-30T10:03:22Z verdict — coord 1 APPROVE
+- 2026-11-30T10:03:22Z note — coord 1 verify non-blocking: CachedTokenProvider SemaphoreSlim/CTS not disposed; Dispose_cancels_fetch_token 20ms delay flake risk (closeout review)
+- 2026-11-30T10:09:09Z worker_done — coord 4, sha 69d5684, Google.Apis.Auth 1.78.0; ADC seam used (R3); extra Debug event 401; merged into spec branch
+- 2026-11-30T10:09:09Z verify-minted — coord 4 round 1, task task_d55dda440055
+- 2026-11-30T10:09:15Z note — coord 4 merged (69d5684); verifier runs in spec-4 worktree to avoid task 2 in-progress edits; rm-worktree after verdict
+- 2026-11-30T10:09:29Z worker_done — coord 2, sha d78caf98c72f366ed82fd79ad880440605fa1344, Security block/validator/plan; ProviderRegistrationTests updated; Build throws on Security without plan
+- 2026-11-30T10:09:29Z verify-minted — coord 2 round 1, task task_66dc26676001
+- 2026-11-30T10:10:18Z verdict — coord 4 APPROVE
+- 2026-11-30T10:11:05Z verdict — coord 2 APPROVE
+- 2026-11-30T10:11:14Z note — coord 3 dispatched ctx_885c6ee5c82b with verifier note (sync throw from DeferredTokenProvider) and idle-alloc-guard instruction while coord 5 runs
+- 2026-11-30T10:12:05Z worker_done — coord 5, sha 18c1df8, Host registers Google; Dockerfile CA bundle check
+- 2026-11-30T10:12:05Z verify-minted — coord 5 round 1, task task_789fd0ec61c2
+- 2026-11-30T10:23:15Z verdict — coord 5 APPROVE
+- 2026-11-30T11:10:46Z note — coord 3 in progress: AllocationGuardTests are explicit (skipped in normal run), worker running them with --explicit on idle machine; a Core delivery race test failed once under concurrent load, passed 3/3 alone (flake, closeout review)
+- 2026-11-30T11:20:01Z worker_done — coord 3, sha 0156446, refresher + wiring; alloc guard passed but not fully idle; DeliveryTermWakeRaceTests flake under load
+- 2026-11-30T11:20:01Z verify-minted — coord 3 round 1, task task_2a1f9bcc733b
+- 2026-11-30T11:45:40Z verdict — coord 3 APPROVE
+- 2026-11-30T11:45:40Z note — coord 3 alloc guard 8/8 --explicit, ceilings unchanged, started idle, load rose mid-run (allocation counts are load-independent); nit: refresher detach CTS not disposed
+- 2026-11-30T11:45:55Z note — dispatched coord 6 ctx_8d4f17bc76b8 (spec-6 worktree, only Docker work of this run) and coord 7 ctx_2aea9c18e522 (docs + unit tests, no Docker)
+- 2026-11-30T11:50:19Z worker_done — coord 7, sha 0de6a33, docs + Cloud Run example test; fixed 2 stale README lines
+- 2026-11-30T11:50:19Z verify-minted — coord 7 round 1, task task_8b210166bd17
+- 2026-11-30T11:51:19Z verdict — coord 7 APPROVE
+- 2026-11-30T12:14:44Z worker_done — coord 6, sha 203a603, 8 integration tests; 3x green; full suite 317 green; leaf-only broker cert
+- 2026-11-30T12:14:44Z verify-minted — coord 6 round 1, task task_1139f5f68996
+- 2026-11-30T12:17:42Z worker_done — coord 8, sha 3114001, ADR 0017 + architecture doc
+- 2026-11-30T12:29:11Z verdict — coord 6 APPROVE
+- 2026-11-30T12:29:11Z note — coord 6 nit: TestCertificates.cs:410 catches IOException only on cleanup
+- 2026-11-30T12:30:17Z note — closeout Q: Credentials.Google missing from .github/release-units.yml relay packages; answered A (add it + development.md row), within Req9 AC3
+- 2026-11-30T12:30:42Z closeout — all 8 coords approved; closeout added Credentials.Google to release-units.yml + development.md

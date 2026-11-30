@@ -1,9 +1,9 @@
 ---
 status: approved
 createdAt: 2026-11-30T09:58:00Z
-updatedAt: 2026-11-30T09:55:36Z
+updatedAt: 2026-11-30T12:30:42Z
 approvedAt: 2026-11-30T09:55:36Z
-completedAt: null
+completedAt: 2026-11-30T12:30:42Z
 ---
 
 # Tasks: Kafka authentication (SASL_SSL, OAUTHBEARER, pluggable token providers)
