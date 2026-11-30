@@ -146,7 +146,7 @@ Or run the image: `ghcr.io/pernix-labs/pernix-outbox-relay:<version>`.
 | `Pernix.OutboxRelay.Destination.Kafka` | Relay | Kafka destination (`AddKafkaDestination`). |
 | `Pernix.OutboxRelay.Destination.Http` | Relay | Http destination (`AddHttpDestination`). |
 
-Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the five relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Latest versions are on the [GitHub Releases page](https://github.com/Pernix-Labs/pernix-outbox-relay/releases) ([Release](docs/development.md#release)).
+Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the five relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Released versions are the `relay/v*` and `client/v*` [tags](https://github.com/Pernix-Labs/pernix-outbox-relay/tags) ([Release](docs/development.md#release)).
 
 ## Quick start
 
