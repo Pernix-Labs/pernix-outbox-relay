@@ -40,3 +40,5 @@ run: run_1fcfef477b04
 - 2026-11-30T08:50:19Z note — closeout review: F1 huge StopBudget overflows (fix: max 1.00:00:00, rework task_3dca4b95e1ad); F2 thin 0.6 s slack in Kafka/Http elapsed<budget asserts (kept strict, verifier ran twice green); F3 ms-early CancelAfter cosmetic, no action
 - 2026-11-30T08:51:34Z note — review rework 9292fcc (StopBudget max 1.00:00:00) disposed, diff reviewed by C
 - 2026-11-30T08:51:58Z gate — ask gate_44e19de01e4f on task_338864f675e7 (status completed): PR verdict https://github.com/Pernix-Labs/pernix-outbox-relay/pull/12
+- 2026-11-30T09:02:15Z gate — PR verdict review-comments (foreman): README release status must be version-free (point to GitHub Releases, nuget.org, GHCR; keep Release docs link); 1-day max and both low notes approved as-is
+- 2026-11-30T09:02:49Z gate — rework e29ead3 (README version-free); ask gate_54f3cbdd6588 on task_338864f675e7 (status completed): PR updated verdict
