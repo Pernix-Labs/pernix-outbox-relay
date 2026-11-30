@@ -81,22 +81,43 @@ public sealed class PackageGraphTests
         using (deps)
         {
             var libraries = target.EnumerateObject().ToDictionary(lib => lib.Name.Split('/')[0], lib => lib.Value, StringComparer.Ordinal);
-            var closure = new HashSet<string>(StringComparer.Ordinal);
-            var pending = new Stack<string>([package]);
-            while (pending.TryPop(out var name))
-            {
-                if (closure.Add(name) && libraries.TryGetValue(name, out var library) && library.TryGetProperty("dependencies", out var dependencies))
-                {
-                    foreach (var dependency in dependencies.EnumerateObject())
-                    {
-                        pending.Push(dependency.Name);
-                    }
-                }
-            }
+            var closure = Closure(libraries, package);
 
             Assert.Contains(package, libraries.Keys);
             Assert.DoesNotContain(closure, name => name.StartsWith("Google.Apis", StringComparison.Ordinal) || name == "Newtonsoft.Json");
         }
+    }
+
+    [Fact]
+    public void Outbox_postgresql_does_not_depend_on_credentials_google()
+    {
+        var target = Target(out var deps);
+        using (deps)
+        {
+            var libraries = target.EnumerateObject().ToDictionary(lib => lib.Name.Split('/')[0], lib => lib.Value, StringComparer.Ordinal);
+            var closure = Closure(libraries, "Pernix.OutboxRelay.Outbox.PostgreSql");
+
+            Assert.Contains("Pernix.OutboxRelay.Outbox.PostgreSql", libraries.Keys);
+            Assert.DoesNotContain("Pernix.OutboxRelay.Credentials.Google", closure);
+        }
+    }
+
+    private static HashSet<string> Closure(Dictionary<string, JsonElement> libraries, string package)
+    {
+        var closure = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>([package]);
+        while (pending.TryPop(out var name))
+        {
+            if (closure.Add(name) && libraries.TryGetValue(name, out var library) && library.TryGetProperty("dependencies", out var dependencies))
+            {
+                foreach (var dependency in dependencies.EnumerateObject())
+                {
+                    pending.Push(dependency.Name);
+                }
+            }
+        }
+
+        return closure;
     }
 
     private static JsonElement Target(out JsonDocument deps)
