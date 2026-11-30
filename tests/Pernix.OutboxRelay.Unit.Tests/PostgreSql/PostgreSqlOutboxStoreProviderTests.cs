@@ -4,6 +4,7 @@ using Pernix.OutboxRelay.Core.Configuration;
 using Pernix.OutboxRelay.Outbox.PostgreSql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace Pernix.OutboxRelay.Unit.Tests.PostgreSql;
@@ -112,6 +113,90 @@ public sealed class PostgreSqlOutboxStoreProviderTests
         var failures = provider.ValidateDatabase(outbox, "Outboxes[Orders].Database", "Host=/cloudsql/p:r:i");
 
         Assert.Equal(["Outboxes[Orders].Database.PasswordTokenProvider: token provider 'gcp' is not defined in TokenProviders"], failures);
+    }
+
+    [Fact]
+    public async Task Store_with_token_provider_uses_the_shared_cache_and_principal()
+    {
+        var fake = new FakePasswordTokenProvider();
+        var provider = TokenProvider(fake, "Host=/cloudsql/p:r:i;Database=orders");
+        var outbox = Outbox("Orders");
+        outbox.Database!.PasswordTokenProvider = "gcp";
+
+        var first = (PostgreSqlOutboxStore)provider.CreateStore(outbox);
+        var second = (PostgreSqlOutboxStore)provider.CreateStore(Outbox("Payments"));
+        await first.DataSources.SessionAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, first.DataSources.LazyBuildCount);
+        Assert.Equal(3, second.DataSources.BuildCount);
+        Assert.Equal("relay_token", new NpgsqlConnectionStringBuilder(first.DataSources.BuilderConnectionStrings!.Value.Session).Username);
+        Assert.Equal(1, fake.Fetches);
+        await provider.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Dispose_disposes_every_store_data_source_once()
+    {
+        var provider = TokenProvider(new FakePasswordTokenProvider(), "Host=db;Username=relay");
+        var tokenOutbox = Outbox("Payments");
+        tokenOutbox.Database!.PasswordTokenProvider = "gcp";
+        var stores = new[] { (PostgreSqlOutboxStore)provider.CreateStore(Outbox("Orders")), (PostgreSqlOutboxStore)provider.CreateStore(tokenOutbox) };
+        var ct = TestContext.Current.CancellationToken;
+        var built = new List<NpgsqlDataSource>();
+        foreach (var store in stores)
+        {
+            built.Add(await store.DataSources.SessionAsync(ct));
+            built.Add(await store.DataSources.ValidationAsync(ct));
+            built.Add(await store.DataSources.StatsAsync(ct));
+        }
+
+        await provider.DisposeAsync();
+        await provider.DisposeAsync();
+        provider.Dispose();
+
+        foreach (var d in built)
+        {
+            await Assert.ThrowsAsync<ObjectDisposedException>(async () => await d.OpenConnectionAsync(TestContext.Current.CancellationToken));
+        }
+        Assert.Throws<ObjectDisposedException>(() => provider.CreateStore(Outbox("Late")));
+    }
+
+    [Fact]
+    public async Task Container_dispose_disposes_the_provider()
+    {
+        var services = new ServiceCollection()
+            .AddSingleton(new RelayConfiguration(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Db"] = "Host=db" })
+                .Build()))
+            .AddPostgreSqlOutbox()
+            .BuildServiceProvider();
+        var store = (PostgreSqlOutboxStore)services.GetRequiredService<IOutboxStoreProvider>().CreateStore(Outbox("Orders"));
+        var stats = await store.DataSources.StatsAsync(TestContext.Current.CancellationToken);
+
+        services.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await stats.OpenConnectionAsync(TestContext.Current.CancellationToken));
+    }
+
+    private static PostgreSqlOutboxStoreProvider TokenProvider(ITokenProvider token, string connectionString)
+    {
+        var relay = new RelayConfiguration(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Db"] = connectionString,
+                ["TokenProviders:gcp:Kind"] = "Fake",
+            })
+            .Build());
+        return new PostgreSqlOutboxStoreProvider(relay, new TokenProviderSection(relay, [new FakeFactory(token)], TimeProvider.System));
+    }
+
+    private sealed class FakeFactory(ITokenProvider token) : ITokenProviderFactory
+    {
+        public string Kind => "Fake";
+
+        public IReadOnlyList<string> Validate(IConfigurationSection settings, string path) => [];
+
+        public ITokenProvider Create(string name, IConfigurationSection settings) => token;
     }
 
     private static PostgreSqlOutboxStoreProvider TokenProvider()

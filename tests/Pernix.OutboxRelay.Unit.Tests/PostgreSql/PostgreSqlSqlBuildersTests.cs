@@ -63,7 +63,7 @@ public sealed class PostgreSqlSqlBuildersTests
     public void Stats_sql_is_what_the_store_runs(OrderingMode mode, bool partitioned)
     {
         var store = new PostgreSqlValidatedOutboxStore(
-            "Orders", Table, mode, "Host=db", "Host=db", partitioned, inRecovery: recovering => recovering);
+            "Orders", Table, mode, new PostgreSqlDataSources("Host=db", "Host=db", "Host=db"), partitioned, inRecovery: recovering => recovering);
 
         Assert.Equal(PostgreSqlValidatedOutboxStore.BuildStatsSql(Table, mode, partitioned), store.StatsSql);
     }

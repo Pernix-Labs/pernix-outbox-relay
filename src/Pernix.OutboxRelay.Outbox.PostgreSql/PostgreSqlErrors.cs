@@ -8,6 +8,14 @@ public static class PostgreSqlErrors
     // Type name plus SqlState, SocketError name or "timeout". Never Message: Npgsql messages carry host:port.
     public static string Describe(Exception exception)
     {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is PostgreSqlPasswordTokenException token)
+            {
+                return token.Message;
+            }
+        }
+
         var detail = Detail(exception);
         var type = exception.GetType().Name;
         return detail is null ? type : $"{type} {detail}";

@@ -11,7 +11,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace Pernix.OutboxRelay.Outbox.PostgreSql;
 
-public sealed class PostgreSqlOutboxStoreProvider : IOutboxStoreProvider
+public sealed class PostgreSqlOutboxStoreProvider : IOutboxStoreProvider, IAsyncDisposable, IDisposable
 {
     public const string ProviderName = "PostgreSql";
 
@@ -22,6 +22,9 @@ public sealed class PostgreSqlOutboxStoreProvider : IOutboxStoreProvider
     private readonly ConcurrentDictionary<LockKeyIdentity, string> lockKeyOwners = new();
     private readonly RelayConfiguration configuration;
     private readonly TokenProviderSection tokenProviders;
+    private readonly List<PostgreSqlDataSources> dataSources = [];
+    private readonly Lock sync = new();
+    private bool disposed;
 
     public PostgreSqlOutboxStoreProvider(RelayConfiguration configuration)
         : this(configuration, new TokenProviderSection(configuration, [], TimeProvider.System))
@@ -84,6 +87,51 @@ public sealed class PostgreSqlOutboxStoreProvider : IOutboxStoreProvider
         }
 
         var mode = options.Ordering?.Mode ?? throw new InvalidOperationException($"Outboxes[{name}].Ordering.Mode is required.");
-        return new PostgreSqlOutboxStore(name, table, mode, session, validation, stats, tableOwners, lockKeyOwners);
+
+        var tokenProvider = options.Database.PasswordTokenProvider;
+        var password = string.IsNullOrWhiteSpace(tokenProvider)
+            ? null
+            : new PostgreSqlPasswordCallback(tokenProvider, tokenProviders.Get(tokenProvider));
+
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var created = new PostgreSqlDataSources(session, validation, stats, password);
+            dataSources.Add(created);
+            return new PostgreSqlOutboxStore(name, table, mode, created, tableOwners, lockKeyOwners);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var created in TakeDataSources())
+        {
+            await created.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    // The container disposes synchronously when its owner calls Dispose, so both paths are supported.
+    public void Dispose()
+    {
+        foreach (var created in TakeDataSources())
+        {
+            created.Dispose();
+        }
+    }
+
+    private PostgreSqlDataSources[] TakeDataSources()
+    {
+        lock (sync)
+        {
+            if (disposed)
+            {
+                return [];
+            }
+
+            disposed = true;
+            PostgreSqlDataSources[] taken = [.. dataSources];
+            dataSources.Clear();
+            return taken;
+        }
     }
 }
