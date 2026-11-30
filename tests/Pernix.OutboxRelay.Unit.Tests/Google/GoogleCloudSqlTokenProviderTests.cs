@@ -63,6 +63,15 @@ public sealed class GoogleCloudSqlTokenProviderTests
     }
 
     [Fact]
+    public async Task Principal_setting_with_surrounding_whitespace_is_trimmed_before_the_suffix_rule()
+    {
+        var token = await Create(" sa@p.iam.gserviceaccount.com ", new FakeSource("relay@p.iam.gserviceaccount.com"))
+            .GetTokenAsync(CancellationToken.None);
+
+        Assert.Equal("sa@p.iam", token.Principal);
+    }
+
+    [Fact]
     public async Task User_email_is_kept_unchanged()
     {
         Assert.Equal("dev@example.com", (await Create(null, new FakeSource("dev@example.com")).GetTokenAsync(CancellationToken.None)).Principal);

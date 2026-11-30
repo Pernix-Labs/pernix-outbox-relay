@@ -12,9 +12,11 @@ internal sealed class PostgreSqlDataSources : IAsyncDisposable, IDisposable
     private readonly string statsConnectionString;
     private readonly PostgreSqlPasswordCallback? password;
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly CancellationTokenSource disposal = new();
     private Built? built;
     private int buildCount;
     private int lazyBuildCount;
+    private int disposeCount;
     private int disposed;
 
     public PostgreSqlDataSources(string session, string validation, string stats, PostgreSqlPasswordCallback? password = null)
@@ -38,6 +40,8 @@ internal sealed class PostgreSqlDataSources : IAsyncDisposable, IDisposable
 
     internal int LazyBuildCount => Volatile.Read(ref lazyBuildCount);
 
+    internal int DisposeCount => Volatile.Read(ref disposeCount);
+
     public ValueTask<NpgsqlDataSource> SessionAsync(CancellationToken ct) =>
         Volatile.Read(ref built) is { } current ? new(current.Session) : BuildLazilyAsync(static b => b.Session, ct);
 
@@ -51,74 +55,98 @@ internal sealed class PostgreSqlDataSources : IAsyncDisposable, IDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref disposed, 1) != 0)
+        if (BeginDispose() is { } current)
         {
-            return;
-        }
-
-        await gate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (built is { } current)
+            List<Exception>? failures = null;
+            foreach (var dataSource in current.All)
             {
-                await current.Session.DisposeAsync().ConfigureAwait(false);
-                await current.Validation.DisposeAsync().ConfigureAwait(false);
-                await current.Stats.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await dataSource.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    (failures ??= []).Add(ex);
+                }
+                finally
+                {
+                    Interlocked.Increment(ref disposeCount);
+                }
             }
-        }
-        finally
-        {
-            gate.Release();
+
+            ThrowIfFailed(failures);
         }
     }
 
     public void Dispose()
     {
+        if (BeginDispose() is { } current)
+        {
+            DisposeAll(current.All);
+        }
+    }
+
+    // Never takes the gate, so disposal does not wait for an in-flight lazy build. That build disposes what it built.
+    private Built? BeginDispose()
+    {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
         {
-            return;
+            return null;
         }
 
-        gate.Wait();
-        try
-        {
-            if (built is { } current)
-            {
-                current.Session.Dispose();
-                current.Validation.Dispose();
-                current.Stats.Dispose();
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
+        disposal.Cancel();
+        return Interlocked.Exchange(ref built, null);
     }
 
     private async ValueTask<NpgsqlDataSource> BuildLazilyAsync(Func<Built, NpgsqlDataSource> pick, CancellationToken ct)
     {
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, disposal.Token))
+        {
+            try
+            {
+                await gate.WaitAsync(wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(GetType().FullName);
+            }
+        }
+
         try
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-            if (built is null)
+            if (Volatile.Read(ref built) is { } existing)
             {
-                var callback = password!;
-                var token = await callback.TokenAsync().ConfigureAwait(false);
-                if (string.IsNullOrEmpty(token.Principal))
-                {
-                    throw new PostgreSqlPasswordTokenException(callback.ProviderName, NoPrincipalReason);
-                }
-
-                var current = Build(
-                    WithUsername(sessionConnectionString, token.Principal),
-                    WithUsername(validationConnectionString, token.Principal),
-                    WithUsername(statsConnectionString, token.Principal));
-                Interlocked.Increment(ref lazyBuildCount);
-                Volatile.Write(ref built, current);
+                return pick(existing);
             }
 
-            return pick(built);
+            var callback = password!;
+            var token = await callback.TokenAsync().ConfigureAwait(false);
+            if (string.IsNullOrEmpty(token.Principal))
+            {
+                throw new PostgreSqlPasswordTokenException(callback.ProviderName, NoPrincipalReason);
+            }
+
+            var current = Build(
+                WithUsername(sessionConnectionString, token.Principal),
+                WithUsername(validationConnectionString, token.Principal),
+                WithUsername(statsConnectionString, token.Principal));
+            Interlocked.Increment(ref lazyBuildCount);
+            Interlocked.Exchange(ref built, current);
+
+            // Disposal that ran during the build missed what was just published. Whoever removes it disposes it.
+            if (Volatile.Read(ref disposed) != 0)
+            {
+                if (Interlocked.CompareExchange(ref built, null, current) == current)
+                {
+                    DisposeAll(current.All);
+                }
+
+                throw new ObjectDisposedException(GetType().FullName);
+            }
+
+            return pick(current);
         }
         finally
         {
@@ -126,8 +154,60 @@ internal sealed class PostgreSqlDataSources : IAsyncDisposable, IDisposable
         }
     }
 
-    private Built Build(string session, string validation, string stats) =>
-        new(Create(session), Create(validation), Create(stats), (session, validation, stats));
+    private Built Build(string session, string validation, string stats)
+    {
+        var created = new List<NpgsqlDataSource>(3);
+        try
+        {
+            created.Add(Create(session));
+            created.Add(Create(validation));
+            created.Add(Create(stats));
+        }
+        catch
+        {
+            DisposeAll(created);
+            throw;
+        }
+
+        return new(created[0], created[1], created[2], (session, validation, stats));
+    }
+
+    private void DisposeAll(IEnumerable<NpgsqlDataSource> dataSources)
+    {
+        List<Exception>? failures = null;
+        foreach (var dataSource in dataSources)
+        {
+            try
+            {
+                dataSource.Dispose();
+            }
+            catch (Exception ex)
+            {
+                (failures ??= []).Add(ex);
+            }
+            finally
+            {
+                Interlocked.Increment(ref disposeCount);
+            }
+        }
+
+        ThrowIfFailed(failures);
+    }
+
+    private static void ThrowIfFailed(List<Exception>? failures)
+    {
+        if (failures is null)
+        {
+            return;
+        }
+
+        if (failures.Count == 1)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failures[0]);
+        }
+
+        throw new AggregateException(failures);
+    }
 
     private NpgsqlDataSource Create(string connectionString)
     {
@@ -149,5 +229,8 @@ internal sealed class PostgreSqlDataSources : IAsyncDisposable, IDisposable
         NpgsqlDataSource Session,
         NpgsqlDataSource Validation,
         NpgsqlDataSource Stats,
-        (string Session, string Validation, string Stats) ConnectionStrings);
+        (string Session, string Validation, string Stats) ConnectionStrings)
+    {
+        public NpgsqlDataSource[] All => [Session, Validation, Stats];
+    }
 }

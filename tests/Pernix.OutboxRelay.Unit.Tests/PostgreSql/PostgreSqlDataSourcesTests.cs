@@ -10,6 +10,9 @@ public sealed class PostgreSqlDataSourcesTests
 {
     private const string Outbox = "Orders";
     private const string Unreachable = "Host=127.0.0.1;Port=1";
+
+    // Parses, but NpgsqlDataSourceBuilder.Build refuses it.
+    private const string InvalidAtBuild = "Host=db;Multiplexing=true;Pooling=false";
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Theory]
@@ -199,6 +202,63 @@ public sealed class PostgreSqlDataSourcesTests
 
         await sources.DisposeAsync();
 
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await sources.SessionAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dispose_does_not_wait_for_a_stuck_lazy_build_and_the_late_build_disposes_what_it_built(bool async)
+    {
+        var provider = new FakePasswordTokenProvider { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var callback = new PostgreSqlPasswordCallback("gcp", provider) { TokenFetchBound = Timeout.InfiniteTimeSpan };
+        var (session, validation, stats) = Derived("Host=/cloudsql/p:r:i;Database=orders");
+        var sources = new PostgreSqlDataSources(session, validation, stats, callback);
+
+        var building = sources.SessionAsync(Ct).AsTask();
+        var waiting = sources.StatsAsync(Ct).AsTask();
+        Assert.Equal(1, provider.Fetches);
+
+        var dispose = async ? sources.DisposeAsync().AsTask() : Task.Run(sources.Dispose, Ct);
+        await dispose.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+        Assert.False(building.IsCompleted);
+
+        provider.Gate.SetResult();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => building.WaitAsync(TimeSpan.FromSeconds(5), Ct));
+
+        Assert.Equal(3, sources.BuildCount);
+        Assert.Equal(3, sources.DisposeCount);
+        Assert.Null(sources.BuilderConnectionStrings);
+        Assert.Equal(1, provider.Fetches);
+    }
+
+    [Fact]
+    public void Failed_lazy_build_disposes_the_data_sources_it_already_created_and_is_retried()
+    {
+        var (session, _, stats) = Derived("Host=/cloudsql/p:r:i;Database=orders");
+        var callback = new PostgreSqlPasswordCallback("gcp", new FakePasswordTokenProvider());
+        using var sources = new PostgreSqlDataSources(session, InvalidAtBuild, stats, callback);
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            Assert.ThrowsAny<ArgumentException>(() => sources.SessionAsync(Ct).AsTask().GetAwaiter().GetResult());
+            Assert.Equal(attempt, sources.BuildCount);
+            Assert.Equal(attempt, sources.DisposeCount);
+        }
+
+        Assert.Null(sources.BuilderConnectionStrings);
+    }
+
+    [Fact]
+    public async Task Dispose_counts_every_data_source_once()
+    {
+        var sources = Create("Host=db;Username=relay");
+
+        sources.Dispose();
+        await sources.DisposeAsync();
+
+        Assert.Equal(3, sources.DisposeCount);
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await sources.SessionAsync(Ct));
     }
 

@@ -14,7 +14,7 @@ internal sealed class GoogleCloudSqlTokenProvider : ITokenProvider, IDisposable
     internal GoogleCloudSqlTokenProvider(string name, string? principal, IGoogleAccessTokenSource source, ILogger logger)
     {
         this.name = name ?? throw new ArgumentNullException(nameof(name));
-        this.principal = principal;
+        this.principal = principal?.Trim();
         this.source = source ?? throw new ArgumentNullException(nameof(source));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
