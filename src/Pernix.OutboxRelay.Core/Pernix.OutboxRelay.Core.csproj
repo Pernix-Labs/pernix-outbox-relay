@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Pernix.OutboxRelay.Unit.Tests" />
+    <InternalsVisibleTo Include="Pernix.OutboxRelay.Integration.Tests" />
     <InternalsVisibleTo Include="Pernix.OutboxRelay.Benchmarks" />
   </ItemGroup>
 
