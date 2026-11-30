@@ -1,8 +1,15 @@
 # Global args: must precede the first FROM to be usable in FROM ${BASE_IMAGE}.
 ARG BASE_IMAGE=mcr.microsoft.com/dotnet/aspnet:10.0
 
+FROM ${BASE_IMAGE} AS runtime-base
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0.401 AS build
 WORKDIR /src
+
+# librdkafka ssl.ca.location=probe needs the system CA bundle (spec 2026-11-30-kafka-oauthbearer-auth Req2 AC5).
+# Checked here so a shell-less (chiseled) BASE_IMAGE still fails the build when the bundle is missing or empty.
+COPY --from=runtime-base /etc/ssl/certs/ca-certificates.crt /tmp/runtime-ca-check.crt
+RUN test -s /tmp/runtime-ca-check.crt
 
 COPY ["global.json", "Directory.Build.props", "Directory.Packages.props", "NuGet.Config", "./"]
 COPY ["src/RelayPackage.props", "src/"]
@@ -12,6 +19,7 @@ COPY ["src/Pernix.OutboxRelay.Core/Pernix.OutboxRelay.Core.csproj", "src/Pernix.
 COPY ["src/Pernix.OutboxRelay.Outbox.PostgreSql/Pernix.OutboxRelay.Outbox.PostgreSql.csproj", "src/Pernix.OutboxRelay.Outbox.PostgreSql/"]
 COPY ["src/Pernix.OutboxRelay.Destination.Kafka/Pernix.OutboxRelay.Destination.Kafka.csproj", "src/Pernix.OutboxRelay.Destination.Kafka/"]
 COPY ["src/Pernix.OutboxRelay.Destination.Http/Pernix.OutboxRelay.Destination.Http.csproj", "src/Pernix.OutboxRelay.Destination.Http/"]
+COPY ["src/Pernix.OutboxRelay.Credentials.Google/Pernix.OutboxRelay.Credentials.Google.csproj", "src/Pernix.OutboxRelay.Credentials.Google/"]
 
 RUN dotnet restore src/Pernix.OutboxRelay.Host/Pernix.OutboxRelay.Host.csproj
 
