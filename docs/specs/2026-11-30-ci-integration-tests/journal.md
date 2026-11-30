@@ -36,3 +36,4 @@ run: run_0914bcc5ffbd
 - 2026-11-30T22:41:41Z note — closeout review: no critical/major; rework for RelayStopClock timeout diagnostics, completed-loop entry check, CloseAbandonTolerance comment; not taken: base-side 200 ms detection assumption (design-accepted), conservative T0 ordering
 - 2026-11-30T22:44:19Z note — review rework 1907893 (RelayStopClock timeout reporting, completed-loop entry check, tolerance comment); C re-reviewed diff
 - 2026-11-30T22:44:48Z gate — ask gate_db99b4ba6e23 on task_8a77569cadc5 (status completed): PR #15 verdict
+- 2026-11-30T22:55:29Z note — PR #15 CI run 46530130709 green: unit(relay) 2427 total 0 failed, unit(client) 2909 total 0 failed, wall 9m37s (baseline 10m12s)
