@@ -18,7 +18,7 @@ dotnet add package Pernix.OutboxRelay.Credentials.Google
 | `Pernix.OutboxRelay.Outbox.PostgreSql` | An outbox uses `Database.Provider` `PostgreSql`. |
 | `Pernix.OutboxRelay.Destination.Kafka` | A destination uses `Transport` `Kafka`. |
 | `Pernix.OutboxRelay.Destination.Http` | A destination uses `Transport` `Http`. Depends on Core only, no native assets. |
-| `Pernix.OutboxRelay.Credentials.Google` | A token provider uses `Kind` `GoogleManagedKafka` (GCP Managed Kafka over OAUTHBEARER). Depends on Core and `Google.Apis.Auth`. |
+| `Pernix.OutboxRelay.Credentials.Google` | A token provider uses `Kind` `GoogleManagedKafka` (GCP Managed Kafka over OAUTHBEARER) or `GoogleCloudSql` (Cloud SQL IAM database authentication). Depends on Core and `Google.Apis.Auth`. |
 
 `Pernix.OutboxRelay.Hosting` targets `net10.0` and needs the ASP.NET Core shared framework (`Microsoft.AspNetCore.App`). It declares that framework reference itself, so a project on `Microsoft.NET.Sdk` gets it on restore. It references no outbox provider and no destination. Use the same version for every `Pernix.OutboxRelay.*` relay package. Relay packages and image share one version per `relay/vX.Y.Z` tag ([ADR 0013](adr/0013-adopt-pernix-ci-and-tag-only-versions.md)).
 
@@ -50,13 +50,13 @@ The chain exists on `IHostApplicationBuilder` and on `IServiceCollection` (`buil
 
 `AddOutboxRelay()` alone registers no outbox provider and no destination. Register each one the configuration names:
 
-- `AddPostgreSqlOutbox()` registers the PostgreSQL outbox provider (`Database.Provider` `PostgreSql`).
+- `AddPostgreSqlOutbox()` registers the PostgreSQL outbox provider (`Database.Provider` `PostgreSql`) and the token provider services, so `Database.PasswordTokenProvider` ([PostgreSQL token password](configuration.md#postgresql-token-password)) works without the Kafka or Google packages.
 - `AddKafkaDestination()` registers the Kafka destination (`Transport` `Kafka`) and binds and validates `OutboxRelay:KafkaClusters`.
 - `AddKafkaDestination()` also binds and validates `OutboxRelay:KafkaCredentials` and each cluster's `Security` ([Kafka security](configuration.md#kafka-security)).
 - `AddHttpDestination()` registers the Http destination (`Transport` `Http`) and binds and validates `OutboxRelay:HttpCredentials`. It takes an optional `Action<HttpDestinationBuilder>` for [hooks](#http-hooks).
-- `AddGoogleCredentials()` registers the token provider kind `GoogleManagedKafka` ([Token providers](configuration.md#token-providers)).
+- `AddGoogleCredentials()` registers the token provider kinds `GoogleManagedKafka` and `GoogleCloudSql` ([Token providers](configuration.md#token-providers)).
 
-`OutboxRelay:TokenProviders` belongs to Core: `AddOutboxRelay()`, `AddKafkaDestination()` and `AddGoogleCredentials()` each register it, once. A token provider kind that is not registered fails startup with `OutboxRelay.TokenProviders[<name>].Kind: token provider kind '<kind>' is not registered`.
+`OutboxRelay:TokenProviders` belongs to Core: `AddOutboxRelay()`, `AddPostgreSqlOutbox()`, `AddKafkaDestination()` and `AddGoogleCredentials()` each register it, once. A token provider kind that is not registered fails startup with `OutboxRelay.TokenProviders[<name>].Kind: token provider kind '<kind>' is not registered`.
 
 A configured provider or transport that is not registered fails startup in the configuration stage, before any database or broker call:
 
@@ -112,6 +112,8 @@ builder.AddOutboxRelay().AddPostgreSqlOutbox().AddKafkaDestination().AddGoogleCr
 
 The configuration names the kind in `OutboxRelay:TokenProviders` and the entry in the cluster's `Security.Sasl.TokenProvider`, see [Kafka security](configuration.md#kafka-security). The identity needs `roles/managedkafka.client`.
 
+The same call registers `GoogleCloudSql` for Cloud SQL IAM database authentication. The configuration names the entry in the outbox's `Database.PasswordTokenProvider`, see [PostgreSQL token password](configuration.md#postgresql-token-password). The identity needs an IAM database user and `roles/cloudsql.instanceUser`, see [`GoogleCloudSql`](configuration.md#googlecloudsql).
+
 A custom kind implements `ITokenProviderFactory` (namespace `Pernix.OutboxRelay.Core.Abstractions`) and registers it as an enumerable singleton:
 
 ```csharp
@@ -161,7 +163,7 @@ Rules for a kind:
 - **`Kind`** is unique across registered factories. Two factories with one `Kind` throw `InvalidOperationException` when the section is built.
 - **`Validate`** returns failure texts that start with `path` and never contain a setting value that may be secret. The relay prefixes `OutboxRelay.`. It runs for every entry at startup, used or not.
 - **`Create`** does no I/O. The relay wraps the provider in its cache, so `GetTokenAsync` only fetches: one fetch at a time per entry, a new fetch when less than 5 minutes (or half the lifetime) remain.
-- **`AccessToken`.** `Value` is the token string the consumer sends (for Kafka, the OAUTHBEARER token). `ExpiresAt` is absolute. A token already inside the refresh margin counts as a failure. `Principal` is the identity name, or `null` to fall back to the entry name.
+- **`AccessToken`.** `Value` is the token string the consumer sends (for Kafka, the OAUTHBEARER token, for PostgreSQL, the password). `ExpiresAt` is absolute. A token already inside the refresh margin counts as a failure. `Principal` is the identity name, or `null`. Kafka falls back to the entry name. PostgreSQL uses it as `Username` when the connection string sets none, and fails the open when both are missing.
 - **Failures** throw. Logs carry only the exception type and its socket error or HTTP status, never the message, so a message that echoes a token does not leak. Keep messages secret-free anyway.
 - **Disposal.** A provider that implements `IDisposable` or `IAsyncDisposable` is disposed with the host.
 

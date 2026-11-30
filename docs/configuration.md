@@ -107,6 +107,7 @@ Example, the design page § Configuration example reduced to one `Kafka` destina
 | `OutboxRelay.Outboxes[].Database.Provider` | required | `PostgreSql`, which requires `Pernix.OutboxRelay.Outbox.PostgreSql` registered (`AddPostgreSqlOutbox`). The image registers it. `SqlServer` is not registered and is refused. |
 | `OutboxRelay.Outboxes[].Database.Connection` | required | Names an `OutboxRelay.ConnectionStrings` entry. |
 | `OutboxRelay.Outboxes[].Database.Table` | required | Plain (`outbox`) or schema-qualified (`public.outbox`). |
+| `OutboxRelay.Outboxes[].Database.PasswordTokenProvider` | none | Absent or blank = the connection string authenticates as before. Names an [`OutboxRelay.TokenProviders`](#token-providers) entry whose token is the password of every new connection of the outbox. `PostgreSql` only. Rules: [PostgreSQL token password](#postgresql-token-password). |
 | `OutboxRelay.Outboxes[].Polling.Interval` | `00:00:01` | Greater than `00:00:00`. Wait before the next read when the last read was short or the worker is at its 10 × `BatchSize` hold limit. |
 | `OutboxRelay.Outboxes[].Polling.BatchSize` | `500` | At least `1`, at most `1000`. Rows per read. The worker holds at most 10 × `BatchSize` rows. |
 | `OutboxRelay.Outboxes[].Retry.MaxRetryAttempts` | `3` | At least `0`. Retries after a transient message fault. `0` makes the first failure final. |
@@ -170,7 +171,7 @@ Configuration failures of a `Kafka` destination's `Topic` and `Routes`:
 
 Database checks per outbox:
 
-- The outbox database is reachable. An unreachable database (connect failure or timeout) is a startup failure, not a retry. A server error, such as a rejected password or a table name PostgreSQL refuses, is reported as `table '<table>' could not be validated (<SqlState>)`.
+- The outbox database is reachable. An unreachable database (connect failure or timeout) is a startup failure, not a retry. With `Database.PasswordTokenProvider` set, a token fetch that fails or takes longer than 4 s at start is an unreachable database too, so it is a startup failure and the platform restarts the container. After start, token failures recover without a restart ([PostgreSQL token password](#postgresql-token-password)). A server error, such as a rejected password or a table name PostgreSQL refuses, is reported as `table '<table>' could not be validated (<SqlState>)`.
 - The database is a primary. A read-only standby is refused.
 - The table exists, resolved to the schema-qualified name PostgreSQL resolves for the connection's role.
 - The table has columns `id`, `tx_id`, `message_key`, `payload`, `headers`, `route`, `created_at`, `retry_count`, `next_attempt_at`, `last_error`. Each missing column is named.
@@ -206,6 +207,68 @@ Messages name setting paths, outbox, destination, connection and cluster names, 
 - **Grants** (design page § Deployment): `SELECT, UPDATE, DELETE` on outbox tables, and `pg_monitor` (or `pg_read_all_stats`) for `outbox.gate_lag`. This version reads the catalog (`pg_class`, `pg_namespace`, `pg_attribute`, `pg_type`, `pg_constraint`, `pg_locks`) and statistics (`pg_stat_get_live_tuples`, `pg_partition_tree`, `pg_stat_activity`, `pg_prepared_xacts`), takes advisory locks, and runs `SELECT`, `UPDATE` and `DELETE` on outbox tables. `UPDATE` writes only `retry_count`, `next_attempt_at` and `last_error`. This release requires the `UPDATE` grant, which earlier releases did not use. A role without it is refused at startup. A role without `pg_monitor` is not refused: the relay logs `GateLagUnavailable` (event 132, Warning) once per outbox and reports no `outbox.gate_lag`. The other gauges and delivery are unaffected.
 - **Domain settings.** Set `idle_in_transaction_session_timeout` for application roles, because a forgotten transaction stalls every `PerKey` and `Strict` outbox on the cluster (see [Gate](delivery.md#gate)). The relay does not set it.
 - **Session settings.** The relay forces 5 s connect and command timeouts and TCP keepalives on every outbox connection (session, validation and stats). It forces `Pooling=false` on session and validation connections, and runs `SET tcp_keepalives_idle = 5`, `tcp_keepalives_interval = 2`, `tcp_keepalives_count = 3`, `tcp_user_timeout = 11000` on each session. The configured connection string cannot disable them. `ApplicationName` defaults to `outbox-relay`. The stats connection is pooled, at most 1 per outbox, with `ApplicationName=outbox-relay-stats:<outbox>`, and closed after 60 s idle, so a former leader's stats connection closes within about 70 s of losing the lock. It runs no `SET`: it takes `tcp_keepalives_idle` 5, `tcp_keepalives_interval` 2 and `tcp_keepalives_count` 3 as startup `Options`, appended to any configured `Options`.
+
+### PostgreSQL token password
+
+`OutboxRelay.Outboxes[].Database.PasswordTokenProvider` names an [`OutboxRelay.TokenProviders`](#token-providers) entry. Every new physical connection of the outbox (session, validation and stats) sends that provider's current token as its password. A stats connection reused from its pool fetches nothing. Use it for Cloud SQL IAM database authentication with the [`GoogleCloudSql`](#googlecloudsql) kind. The connection string then carries no secret:
+
+```json
+{
+  "OutboxRelay": {
+    "ConnectionStrings": {
+      "Main": "Host=10.20.0.3;Port=5432;Database=orders;SSL Mode=VerifyCA;Root Certificate=/etc/relay/cloudsql/server-ca.pem"
+    },
+    "TokenProviders": { "CloudSql": { "Kind": "GoogleCloudSql" } },
+    "Outboxes": [
+      { "Name": "Main", "Database": { "Provider": "PostgreSql", "Connection": "Main", "Table": "public.outbox", "PasswordTokenProvider": "CloudSql" } }
+    ]
+  }
+}
+```
+
+- **Token reads.** Each open reads the provider's cache, which is shared by every outbox and Kafka cluster that names the entry. A fresh cached token is returned without I/O. The cache refreshes before expiry, so a reconnect gets a valid token and a rotated value reaches the next open.
+- **Leader session.** The session is not closed when its login token expires, because Cloud SQL checks the token at login only. A lost session reopens with the current token.
+- **Username.** `Username` in the connection string wins. Unset: the token's principal is the user name (`GoogleCloudSql` reports the Cloud SQL IAM database user). It is taken on the first open and kept for the process. With neither, the open fails with `token provider '<name>' reported no principal; set Username in the connection string`.
+- **No password.** The connection string must not set `Password` or `Passfile`.
+
+**TLS floor.** A token is a bearer secret, so it goes only to a verified server or a local host. When any host in `Host` is not local:
+
+- `SSL Mode` must be `VerifyCA` or `VerifyFull`. `VerifyFull` checks the chain and the host name, `VerifyCA` the chain only.
+- `Trust Server Certificate=true` is refused.
+
+`Root Certificate` is a PEM file of the CA certificates that sign the server certificate. Unset: the system CA store. When set with a token, it must exist and be readable at start, for local hosts too.
+
+A host is local when it is:
+
+- a Unix-domain socket directory: the value starts with `/` (Npgsql connects to `<dir>/.s.PGSQL.<port>`), for example `/cloudsql/<project>:<region>:<instance>`;
+- a loopback host: `localhost` (any case), an IPv4 literal in `127.0.0.0/8`, or `::1` (bracketed or not), with or without a port.
+
+Detection uses the configured text only, no DNS. Every other value, including `::ffff:127.0.0.1`, is remote. A host list with one remote entry is remote. Local hosts are exempt because the token stays inside the host or pod network namespace and the proxy owns TLS to the database. Without `PasswordTokenProvider` the TLS keywords behave as before and none of these rules apply.
+
+**Cloud SQL TLS.** Cloud SQL server certificates do not chain to a public root.
+
+- Direct private IP with the per-instance CA: set `SSL Mode=VerifyCA` and the instance server CA as `Root Certificate`. The server certificate name does not match an IP, so `VerifyFull` fails.
+- CAS-based server CA, connecting through the instance DNS name: `VerifyFull` works.
+- Cloud SQL Auth Proxy or Cloud Run Cloud SQL connection (`Host=127.0.0.1` or `Host=/cloudsql/...`): local host, no `SSL Mode` requirement.
+
+Configuration-stage failures, each under `OutboxRelay.Outboxes[<outbox>].Database`:
+
+- `.PasswordTokenProvider: token provider '<name>' is not defined in TokenProviders`
+- `.PasswordTokenProvider: provider '<provider>' does not support PasswordTokenProvider` (every provider other than `PostgreSql`)
+- `.Connection: connection string sets Password; remove it when PasswordTokenProvider is set` (or `sets Passfile`)
+- `.Connection: SSL Mode must be VerifyCA or VerifyFull when PasswordTokenProvider is set and Host is not local`
+- `.Connection: Trust Server Certificate is not allowed when PasswordTokenProvider is set and Host is not local`
+- `.Connection: Root Certificate file does not exist or cannot be read`
+
+**Token failures.** A token fetch that fails, or takes longer than 4 s, fails the open within the 5 s open deadline. The fetch keeps running in the cache, so the next open can use it. The failure is classified like a connect failure:
+
+| Where | Text |
+|---|---|
+| Runtime open | `Outboxes[<outbox>]: database unreachable (token provider '<name>' failed (<failure>))`, event 104, `/readyz` not ready, no leadership. The worker retries and recovers without a restart (event 105). |
+| Stats read | The stats are unavailable with the same reason (event 130). |
+| Startup | `OutboxRelay.Outboxes[<outbox>]: database unreachable (token provider '<name>' failed (<failure>))` in `StartupFailed`. The process exits and the platform restarts it. |
+
+`<failure>` is the exception type with its socket error or HTTP status, for example `HttpRequestException: ConnectionError`, or `TimeoutException` for a slow fetch. A server that rejects the token (`28P01`, `28000`) is unreachable at runtime and `table '<table>' could not be validated (<SqlState>)` at start. A failed TLS verification is unreachable at runtime and a startup failure at start, with the exception type only. No text contains the token, the connection string or the exception message. A failing token provider does not affect a leader session that is already open, and no row is deleted, dead-lettered or skipped because of it.
 
 ## Kafka
 
@@ -364,7 +427,7 @@ OutboxRelay__KafkaCredentials__Aiven__Password=<from secret>
 
 ## Token providers
 
-`OutboxRelay:TokenProviders:<name>` defines a bearer token source. Kafka `Security.Sasl.TokenProvider` names one. The section belongs to Core, so other consumers can name the same entry later. Each entry has `Kind` and one block named exactly like the `Kind` value with that kind's settings:
+`OutboxRelay:TokenProviders:<name>` defines a bearer token source. Kafka `Security.Sasl.TokenProvider` and `Outboxes[].Database.PasswordTokenProvider` ([PostgreSQL token password](#postgresql-token-password)) name one. The section belongs to Core, so a Kafka cluster and an outbox can name the same entry. Each entry has `Kind` and one block named exactly like the `Kind` value with that kind's settings:
 
 ```json
 {
@@ -381,7 +444,7 @@ OutboxRelay__KafkaCredentials__Aiven__Password=<from secret>
 
 | Setting | Default | Rule |
 |---|---|---|
-| `TokenProviders.<name>.Kind` | required | A registered kind. The image registers `GoogleManagedKafka`. |
+| `TokenProviders.<name>.Kind` | required | A registered kind. The image registers `GoogleManagedKafka` and `GoogleCloudSql`. |
 | `TokenProviders.<name>.<Kind>` | none | The kind's settings. Optional when the kind needs none. The block name and `Kind` are case-insensitive. Any other key in the entry is refused. |
 
 Startup failures, configuration stage:
@@ -391,7 +454,7 @@ Startup failures, configuration stage:
 - `OutboxRelay.TokenProviders[<name>]: unknown setting '<key>'`
 - the kind's own failures under `OutboxRelay.TokenProviders[<name>].<Kind>`.
 
-An entry no cluster names is validated but never created, so it fetches nothing. Each named entry has one cache per process, shared by every client that names it. No token is fetched in the configuration stage. The first fetch happens when a Kafka client first asks for a token, which is the topic describe in the destination stage.
+An entry no cluster or outbox names is validated but never created, so it fetches nothing. Each named entry has one cache per process, shared by every client that names it. No token is fetched in the configuration stage. The first fetch happens when a consumer first asks for a token: the database check for an outbox, the topic describe in the destination stage for a Kafka cluster.
 
 ### `GoogleManagedKafka`
 
@@ -412,8 +475,26 @@ The token's expiry is the access token's expiry. A credential that reports no ex
 |---|---|---|---|
 | 400 | `GoogleTokenProviderReady` | Information | Once per token provider, on its first successful fetch: credential type and principal (an email, not a secret). Shows which identity the relay actually uses. |
 | 401 | `GoogleTokenExpiryUnknown` | Debug | The credential reports no access token expiry and the token is not a JWT with `exp`. The 30 second fallback applies. |
+| 402 | `GoogleCloudSqlTokenProviderReady` | Information | Once per `GoogleCloudSql` token provider, on its first successful fetch, in place of 400: credential type, IAM email and Cloud SQL database user name. Never the token. |
 
 Access tokens, the wrapped token and Google error responses are never logged.
+
+### `GoogleCloudSql`
+
+Package `Pernix.OutboxRelay.Credentials.Google`, registered with `AddGoogleCredentials()`. The image registers it. It takes an OAuth2 access token from Google ADC for Cloud SQL IAM database authentication, used through `Outboxes[].Database.PasswordTokenProvider` ([PostgreSQL token password](#postgresql-token-password)). ADC is found as for [`GoogleManagedKafka`](#googlemanagedkafka). A service account key file gets an access token from Google's token endpoint, never a self-signed JWT, because Cloud SQL refuses those.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `GoogleCloudSql.Principal` | the ADC account email | Non-empty when set. An IAM email. Set it when ADC cannot report an email: gcloud user login and external account (workload identity federation) credentials. |
+| `GoogleCloudSql.Scopes` | `["https://www.googleapis.com/auth/sqlservice.login"]` | Each entry an absolute `https` URI. |
+
+Failures: `...GoogleCloudSql.Principal: must not be empty`, `...GoogleCloudSql.Scopes[<i>]: must be an absolute https URI`, and `unknown setting` for any other key.
+
+**Database user name.** The token's principal is the Cloud SQL IAM database user: the email with a trailing `.gserviceaccount.com` removed (any case), other emails unchanged. `outbox-relay@<project>.iam.gserviceaccount.com` becomes `outbox-relay@<project>.iam`, `dev@example.com` stays `dev@example.com`. The same rule applies to `Principal`. It becomes the connection's `Username` unless the connection string sets one. With no email and no `Principal`, the token has no principal, so the connection string needs `Username`.
+
+**IAM.** The instance needs the flag `cloudsql.iam_authentication=on` and an IAM database user for the identity. The identity needs `roles/cloudsql.instanceUser`, plus `roles/cloudsql.client` for the Cloud SQL Auth Proxy or the Cloud Run Cloud SQL connection. Without them the server rejects the token (`28P01` or `28000`). Cloud Run deployment: [runbook, Cloud Run + Cloud SQL](runbook.md#2f-cloud-run--cloud-sql-iam-database-authentication).
+
+The token's expiry is the access token's expiry, with the same fallback and event 401 as `GoogleManagedKafka`. With no ADC each fetch fails with `InvalidOperationException`.
 
 ## Http
 

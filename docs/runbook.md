@@ -229,6 +229,134 @@ Troubleshooting:
 | `OutboxRelay.Destinations[<name>]: topic '<topic>' describe timed out` at start, no 205 or 202 | The bootstrap address does not resolve or route from the subnet, or the port is not `9092` | Check `--network`, `--subnet`, the cluster's network configuration and `BootstrapServers`. |
 | `OutboxRelay.KafkaClusters[Main].Producer.<key>: set by Security; remove it` | A `Producer` entry sets a key `Security` owns | Remove the `Producer` entry. |
 
+### 2f. Cloud Run + Cloud SQL (IAM database authentication)
+
+The 2e deployment with the outbox on Cloud SQL for PostgreSQL. The relay logs in to Cloud SQL as the Cloud Run service account through the `GoogleCloudSql` token provider: each new connection sends a fresh OAuth2 access token as its password. No database password is stored. Settings: [PostgreSQL token password](configuration.md#postgresql-token-password), [`GoogleCloudSql`](configuration.md#googlecloudsql).
+
+Prerequisites, in addition to 2e:
+
+- IAM database authentication on the instance. `--database-flags` replaces the instance's whole flag list, so repeat every flag already set:
+
+  ```sh
+  gcloud sql instances patch <instance> --database-flags=cloudsql.iam_authentication=on
+  ```
+
+- An IAM database user for the service account. Its name is the email without `.gserviceaccount.com`:
+
+  ```sh
+  gcloud sql users create outbox-relay@<project>.iam --instance=<instance> --type=cloud_iam_service_account
+  ```
+
+- `roles/cloudsql.instanceUser` for the service account. Add `roles/cloudsql.client` for the proxy variants below:
+
+  ```sh
+  gcloud projects add-iam-policy-binding <project> \
+    --member=serviceAccount:outbox-relay@<project>.iam.gserviceaccount.com \
+    --role=roles/cloudsql.instanceUser
+  ```
+
+- The section 3 grants, to the IAM database user. The name needs quotes in SQL:
+
+  ```sql
+  GRANT SELECT, UPDATE, DELETE ON public.outbox TO "outbox-relay@<project>.iam";
+  GRANT pg_monitor TO "outbox-relay@<project>.iam";
+  ```
+
+- A direct connection to the instance's private IP, or the Cloud SQL Auth Proxy (a TCP tunnel, it keeps session advisory locks). No Cloud SQL Managed Connection Pooling and no PgBouncer (section 3).
+- The instance's server CA in Secret Manager, readable by the service account (`roles/secretmanager.secretAccessor`):
+
+  ```sh
+  gcloud sql instances describe <instance> --format='value(serverCaCert.cert)' > server-ca.pem
+  gcloud secrets create <server-ca-secret> --data-file=server-ca.pem
+  ```
+
+- `<subnet>` reaches both the Kafka cluster and the instance's private IP.
+
+Deploy. The connection string holds no secret, so it sits in `relay.env.yaml`. `--set-secrets` mounts the server CA as a file:
+
+```sh
+gcloud run deploy outbox-relay \
+  --image=<registry>/outbox-relay:<version> \
+  --service-account=outbox-relay@<project>.iam.gserviceaccount.com \
+  --network=<vpc> --subnet=<subnet> --vpc-egress=private-ranges-only \
+  --no-cpu-throttling --min-instances=1 \
+  --set-secrets=/etc/relay/cloudsql/server-ca.pem=<server-ca-secret>:latest \
+  --env-vars-file=relay.env.yaml
+```
+
+`relay.env.yaml`, the 2e block plus the connection string, the `CloudSql` token provider and the outbox's `PasswordTokenProvider`. `CloudRunCloudSqlExampleTests` loads this block and validates it.
+
+```yaml
+# relay.env.yaml (Cloud SQL)
+SERVICE_VERSION: "<version>"
+HostOptions__ShutdownTimeout: "00:00:09"
+OutboxRelay__StopBudget: "00:00:08"
+OutboxRelay__ConnectionStrings__Main: "Host=<private-ip>;Port=5432;Database=<db>;SSL Mode=VerifyCA;Root Certificate=/etc/relay/cloudsql/server-ca.pem"
+OutboxRelay__TokenProviders__Gcp__Kind: "GoogleManagedKafka"
+OutboxRelay__TokenProviders__CloudSql__Kind: "GoogleCloudSql"
+OutboxRelay__KafkaClusters__Main__BootstrapServers: "bootstrap.<cluster-id>.<region>.managedkafka.<project>.cloud.goog:9092"
+OutboxRelay__KafkaClusters__Main__Security__Protocol: "SaslSsl"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__Mechanism: "OAuthBearer"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__TokenProvider: "Gcp"
+OutboxRelay__Destinations__0__Name: "Events"
+OutboxRelay__Destinations__0__Transport: "Kafka"
+OutboxRelay__Destinations__0__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__0__Kafka__Topic: "<topic>"
+OutboxRelay__Destinations__1__Name: "EventsDlq"
+OutboxRelay__Destinations__1__Transport: "Kafka"
+OutboxRelay__Destinations__1__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__1__Kafka__Topic: "<dead-letter-topic>"
+OutboxRelay__Outboxes__0__Name: "Main"
+OutboxRelay__Outboxes__0__Destination: "Events"
+OutboxRelay__Outboxes__0__Database__Provider: "PostgreSql"
+OutboxRelay__Outboxes__0__Database__Connection: "Main"
+OutboxRelay__Outboxes__0__Database__Table: "public.outbox"
+OutboxRelay__Outboxes__0__Database__PasswordTokenProvider: "CloudSql"
+OutboxRelay__Outboxes__0__Polling__Interval: "00:00:01"
+OutboxRelay__Outboxes__0__Polling__BatchSize: "500"
+OutboxRelay__Outboxes__0__Retry__MaxRetryAttempts: "3"
+OutboxRelay__Outboxes__0__Retry__InitialDelay: "00:00:10"
+OutboxRelay__Outboxes__0__Retry__BackoffMultiplier: "2.0"
+OutboxRelay__Outboxes__0__Retry__MaxDelay: "00:05:00"
+OutboxRelay__Outboxes__0__DeadLetter__Destination: "EventsDlq"
+OutboxRelay__Outboxes__0__Ordering__Mode: "PerKey"
+OutboxRelay__Outboxes__0__Ordering__OnPermanentFailure: "Continue"
+```
+
+The connection string sets no `Username`: the relay uses the token's principal, `outbox-relay@<project>.iam`. It sets no `Password`, and startup refuses one.
+
+**TLS.** A direct private-IP connection needs `SSL Mode=VerifyCA` with the instance server CA as `Root Certificate`. The server certificate name does not match an IP, so `VerifyFull` fails. An instance with a CAS-based server CA, reached through its DNS name, can use `VerifyFull`. Startup refuses any other `SSL Mode` and `Trust Server Certificate=true` for a host that is not local. When the instance's server CA rotates, update `<server-ca-secret>` before the switch and redeploy.
+
+Proxy variants. Both hosts are local, so the token never leaves the container's network namespace and the relay requires no `SSL Mode`. The proxy owns TLS to Cloud SQL. Both need `roles/cloudsql.client`. Drop `--set-secrets` for the CA:
+
+- **Cloud Run Cloud SQL connection** (a Unix socket). Add `--add-cloudsql-instances=<project>:<region>:<instance>` to the deploy and set:
+
+  ```yaml
+  OutboxRelay__ConnectionStrings__Main: "Host=/cloudsql/<project>:<region>:<instance>;Database=<db>"
+  ```
+
+- **Cloud SQL Auth Proxy sidecar** on `127.0.0.1:5432`, started without `--auto-iam-authn` (the relay sends the token itself), with `--private-ip` for a private-IP instance. Set:
+
+  ```yaml
+  OutboxRelay__ConnectionStrings__Main: "Host=127.0.0.1;Port=5432;Database=<db>"
+  ```
+
+**Startup rule.** A token fetch that fails at start fails startup: `StartupFailed` with `database unreachable (token provider 'CloudSql' failed (...))`, exit `1`, and Cloud Run restarts the container. After start, token failures behave like a database outage (event 104, `/readyz` 503, no leadership, no row lost) and recover without a restart (event 105).
+
+**Session.** The leader session outlives its token's expiry, because Cloud SQL checks the token at login only. The relay does not reconnect on token expiry. A lost session reopens with a fresh token. The user name is taken once per process, so a new service account needs a redeploy, which a service account change on Cloud Run is anyway.
+
+Startup logs `GoogleCloudSqlTokenProviderReady` (event 402) with the service account email and the Cloud SQL user name once the first token is fetched. That is the user the database sees.
+
+Troubleshooting:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `StartupFailed` with `OutboxRelay.Outboxes[Main]: database unreachable (token provider 'CloudSql' failed (<type>))` | The token fetch failed at start: no ADC in the container, metadata server or token endpoint unreachable, or IAM refuses the token | Cloud Run restarts the container. Check `--service-account` and egress to `metadata.google.internal`. |
+| Event 104 `database unreachable (token provider 'CloudSql' failed (<type>))`, `/readyz` 503, after a healthy start | The token fetch failed, or took longer than 4 s (`TimeoutException`), while opening a connection | The worker retries and logs event 105 on recovery, no restart. If it persists, check as in the row above. An open leader session keeps delivering. |
+| `table 'public.outbox' could not be validated (28P01)` or `(28000)` at start, or event 104 with `PostgresException: 28P01` | Cloud SQL rejects the token: `cloudsql.iam_authentication` is off, the IAM database user is missing, the service account lacks `roles/cloudsql.instanceUser`, or the user name differs | Check the prerequisites. `gcloud sql users list --instance=<instance>` must list `outbox-relay@<project>.iam`, the user name event 402 shows. |
+| Startup failure or event 104 with an exception type and no SqlState, on a direct private IP | TLS verification failed: wrong or outdated `Root Certificate`, or `VerifyFull` against the per-instance CA on an IP | Use `SSL Mode=VerifyCA` with the server CA from `gcloud sql instances describe`. Refresh the secret after a CA rotation. |
+| `database unreachable (token provider 'CloudSql' reported no principal; set Username in the connection string)` | ADC reports no email (gcloud user login, external account credentials) and `Principal` is unset | Set `OutboxRelay__TokenProviders__CloudSql__GoogleCloudSql__Principal` to the identity's email, or `Username` in the connection string. |
+
 ## 3. Database prerequisites
 
 - **DDL.** The domain applies [`V001__create_outbox.sql`](../sql/postgresql/V001__create_outbox.sql) with its own migration tool. The relay never runs DDL. The `route` column is required: startup refuses an outbox table without it. Startup also refuses an outbox table whose relay columns differ from V001 in type or nullability, so apply the script's column definitions unchanged.
@@ -255,7 +383,7 @@ Troubleshooting:
   ```
 
   A forgotten open transaction anywhere on the cluster stops every `PerKey` and `Strict` outbox there (section 6b). The relay does not set it.
-- **Direct connection only.** No RDS Proxy, no PgBouncer transaction pooling. Leadership uses session advisory locks, which do not survive them ([ADR 0003](adr/0003-leadership-by-postgresql-session-advisory-lock.md)).
+- **Direct connection only.** No RDS Proxy, no PgBouncer transaction pooling, no Cloud SQL Managed Connection Pooling. Leadership uses session advisory locks, which do not survive them ([ADR 0003](adr/0003-leadership-by-postgresql-session-advisory-lock.md)). The Cloud SQL Auth Proxy is allowed: it is a TCP tunnel, each relay connection is its own server session, so it keeps advisory locks (section 2f).
 - **Primary only.** Point the connection string at the primary (writer) endpoint. Startup refuses a read-only standby.
 
 Details: [PostgreSQL prerequisites](configuration.md#postgresql-prerequisites).
