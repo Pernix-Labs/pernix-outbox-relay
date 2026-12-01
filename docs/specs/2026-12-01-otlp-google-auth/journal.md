@@ -28,3 +28,5 @@ run: run_8f37d90126ab
 - 2026-12-01T19:10:11Z verdict — coord 4 APPROVE
 - 2026-12-01T19:13:05Z worker_done — coord 6, sha c456c78, ADR 0020 + architecture + configuration.md generic-only fix; committed by coordinator (worker commit blocked)
 - 2026-12-01T19:14:32Z closeout — all 6 coords approved; closeout docs 7090569
+- 2026-12-01T19:17:36Z note — closeout review: no high findings; rework task_fd48a5cf7cae for R1 proxy on http loopback, R2 handler scheme check, R3 cancel-vs-timeout reason, R4 unobserved fault, R5 best-effort email for GoogleCloudTelemetry; skipped validator strictness (Req1 AC4), client disposal, refresh-on-401
+- 2026-12-01T19:24:23Z note — review rework 8ad74d7: R1-R5 confirmed real and fixed; unit 2205 green, telemetry integration 17/17
