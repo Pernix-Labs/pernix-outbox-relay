@@ -13,19 +13,26 @@ internal static class KafkaMock
     private const string ClusterName = "mock";
     private const int MaxMessageBytes = 1_048_588;
 
-    public static IDestination Create(OrderingMode mode) => Create(Workload.Destination, Topic, mode, []);
+    public static IDestination Create(OrderingMode mode) => Create(Workload.Destination, KafkaAddressMap.ForTopic(Topic), mode, []);
 
-    public static IDestination CreateDeadLetter(OrderingMode mode) => Create(DeadLetterName, DeadLetterTopic, mode, [Workload.Outbox]);
+    public static IDestination CreateDeadLetter(OrderingMode mode) =>
+        Create(DeadLetterName, KafkaAddressMap.ForTopic(DeadLetterTopic), mode, [Workload.Outbox]);
 
-    private static IDestination Create(string name, string topic, OrderingMode mode, IReadOnlyList<string> deadLetterOf)
+    // Dead-letter Routes { bench: bench-dlq }.
+    public static IDestination CreateDeadLetterRoutes(OrderingMode mode) =>
+        Create(DeadLetterName, KafkaAddressMap.ForRoutes(new Dictionary<string, string> { [Workload.Route] = DeadLetterTopic }), mode, [Workload.Outbox]);
+
+    private static IDestination Create(string name, KafkaAddressMap addresses, OrderingMode mode, IReadOnlyList<string> deadLetterOf)
     {
         var cluster = new KafkaClusterOptions { BootstrapServers = "localhost:1" };
         cluster.Producer["test.mock.num.brokers"] = "1";
         var settings = KafkaClientSettings.Build(cluster, mode);
 
         // Pre-filled so ValidateAsync skips the admin describe.
-        var addresses = KafkaAddressMap.ForTopic(topic);
-        addresses.Single!.Config = new TopicConfig(MaxMessageBytes, false);
+        foreach (var address in addresses.Distinct)
+        {
+            address.Config = new TopicConfig(MaxMessageBytes, false);
+        }
 
         return new KafkaDestination(
             name, addresses, ClusterName, settings, probe: false, deadLetterOf, KafkaDestinationFactory.BuildProducer, NullLogger.Instance);

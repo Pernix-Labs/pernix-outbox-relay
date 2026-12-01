@@ -17,13 +17,14 @@ internal sealed class NullDestination : IDestination
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-internal sealed class PermanentFaultDestination : IDestination
+// Routes null by default: the destination takes NULL-route rows only.
+internal sealed class PermanentFaultDestination(IReadOnlySet<string>? routes = null) : IDestination
 {
     private static readonly DeliveryResult Fault = new DeliveryResult.MessageFault("MsgSizeTooLarge: bench", Permanent: true);
 
     public TimeSpan? SendBound => TimeSpan.FromSeconds(30);
 
-    public IReadOnlySet<string>? Routes => null;
+    public IReadOnlySet<string>? Routes => routes;
 
     public Task ValidateAsync(CancellationToken ct) => Task.CompletedTask;
 

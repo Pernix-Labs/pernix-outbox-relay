@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Pernix.OutboxRelay.Benchmarks.Infrastructure;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
@@ -10,6 +11,7 @@ internal static class TermScenario
     private const long FlatCheckpoint = 100_000;
     private static readonly TimeSpan IdleWarmUp = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan StopTimeout = TimeSpan.FromMinutes(1);
+    private static readonly FrozenSet<string> BenchRoutes = new[] { Workload.Route }.ToFrozenSet(StringComparer.Ordinal);
 
     public static async Task RunAsync(HarnessOptions options)
     {
@@ -107,7 +109,7 @@ internal static class TermScenario
     private static (long N, long Warm) Defaults(OrderingMode mode, string dest) => dest switch
     {
         _ when mode == OrderingMode.Strict => (20_000, 5_000),
-        "dlq" or "http-dlq" => (50_000, 10_000),
+        "dlq" or "dlq-routes" or "http-dlq" => (50_000, 10_000),
         _ => (200_000, 50_000),
     };
 
@@ -117,8 +119,9 @@ internal static class TermScenario
     private static async Task SteadyCellAsync(OrderingMode mode, string dest, int headers, long n, long warm, int rounds)
     {
         var name = $"term {mode} {dest} b{TermHost.BatchSize} h{headers}";
-        var unit = dest is "dlq" or "http-dlq" ? "dlq-msg" : "msg";
-        var session = InMemorySession.Preallocated(RowBlock.Create(1, checked((int)(warm + rounds * n)), headers));
+        var unit = dest is "dlq" or "dlq-routes" or "http-dlq" ? "dlq-msg" : "msg";
+        var route = dest == "dlq-routes" ? Workload.Route : null;
+        var session = InMemorySession.Preallocated(RowBlock.Create(1, checked((int)(warm + rounds * n)), headers, route));
         var windows = new Windows(warm, n, rounds);
         session.OnRemoved = windows.OnRemoved;
         var failures = new string[rounds + 1];
@@ -270,6 +273,10 @@ internal static class TermScenario
                 case "dlq":
                     createDestination = static () => new PermanentFaultDestination();
                     deadLetter = new DeadLetterTarget(KafkaMock.DeadLetterName, () => KafkaMock.CreateDeadLetter(mode));
+                    break;
+                case "dlq-routes":
+                    createDestination = static () => new PermanentFaultDestination(BenchRoutes);
+                    deadLetter = new DeadLetterTarget(KafkaMock.DeadLetterName, () => KafkaMock.CreateDeadLetterRoutes(mode));
                     break;
                 case "http":
                     createDestination = () => HttpMock.Create(mode, loopback, staticUrl);

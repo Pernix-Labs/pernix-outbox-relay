@@ -12,7 +12,8 @@ The metric is allocated bytes, not throughput. Bytes per message repeat to the b
 |---|---|---|---|
 | `kafka` | The Kafka destination alone: send and delivery report. | B/msg | librdkafka mock cluster |
 | `kafka-dlq` | The same, with every send a dead letter. | B/dlq-msg | librdkafka mock cluster |
-| `term` | The delivery loop end to end over an in-memory outbox session, with a null, Kafka, dead-letter or Http destination. | B/msg | librdkafka mock cluster |
+| `kafka-dlq-routes` | The same, on a dead-letter destination with `Routes`: each dead letter resolves its topic by route. | B/dlq-msg | librdkafka mock cluster |
+| `term` | The delivery loop end to end over an in-memory outbox session, with a null, Kafka, dead-letter (`dlq`, routed `dlq-routes`) or Http destination. | B/msg | librdkafka mock cluster |
 | `http`, `http-dlq` | The Http destination alone against an in-process loopback endpoint (C6 `200` response), main and dead-letter sends. | B/msg, B/dlq-msg | nothing |
 | `http-stub` | The Http destination with a stub handler: relay-owned bytes plus the request objects. | B/msg | nothing |
 | `session` | The PostgreSQL outbox session: read a batch, commit it. | B/row | PostgreSQL |

@@ -22,16 +22,16 @@ internal sealed record HarnessOptions(
     bool Socket,
     bool Http2)
 {
-    public static readonly string[] Verbs = ["term", "kafka", "kafka-dlq", "session", "fixed", "idle", "flat", "churn", "loopback", "http-floor", "http", "http-dlq", "http-stub", "all"];
+    public static readonly string[] Verbs = ["term", "kafka", "kafka-dlq", "kafka-dlq-routes", "session", "fixed", "idle", "flat", "churn", "loopback", "http-floor", "http", "http-dlq", "http-stub", "all"];
 
     public const string Usage = """
         usage: dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- <verb> [options]
           bdn [BenchmarkDotNet args]   BenchmarkDotNet suites, e.g. bdn --filter '*DeliveryTerm*'
-          term | kafka | kafka-dlq | session | fixed | idle | flat | churn | loopback | http-floor | http | http-dlq | http-stub | all (default)
+          term | kafka | kafka-dlq | kafka-dlq-routes | session | fixed | idle | flat | churn | loopback | http-floor | http | http-dlq | http-stub | all (default)
                                        GC-delta scenarios
         options:
-          --modes None,PerKey,Strict      --dests null,kafka,dlq,http,http-tpl,http-sat,http-dlq,http2 (idle: null,kafka,http)
-          --headers 0,1,3,4 (term, kafka, kafka-dlq, http-floor, http, http-dlq, http-stub, flat --target term; session: 1,3)
+          --modes None,PerKey,Strict      --dests null,kafka,dlq,dlq-routes,http,http-tpl,http-sat,http-dlq,http2 (idle: null,kafka,http)
+          --headers 0,1,3,4 (term, kafka, kafka-dlq, kafka-dlq-routes, http-floor, http, http-dlq, http-stub, flat --target term; session: 1,3)
           --batches 500,100,10,1          --n <count per round>
           --warm <warm-up count>          --rounds <n> (default 3)          --seconds <idle window> (default 30)
           --target term|session           --sessions <churn sessions> (default 4000)
@@ -43,7 +43,7 @@ internal sealed record HarnessOptions(
         """;
 
     private static readonly OrderingMode[] AllModes = [OrderingMode.None, OrderingMode.PerKey, OrderingMode.Strict];
-    private static readonly string[] TermDests = ["null", "kafka", "dlq", "http", "http-tpl", "http-sat", "http-dlq", "http2"];
+    private static readonly string[] TermDests = ["null", "kafka", "dlq", "dlq-routes", "http", "http-tpl", "http-sat", "http-dlq", "http2"];
     private static readonly string[] IdleDests = ["null", "kafka"];
     private static readonly string[] Targets = ["term", "session"];
     private static readonly int[] HeaderCounts = [0, 1, 3, 4];
@@ -134,7 +134,7 @@ internal sealed record HarnessOptions(
 
     private static int[] HeadersFor(string verb, string? target) => verb switch
     {
-        "term" or "kafka" or "kafka-dlq" or "http-floor" or "http" or "http-dlq" or "http-stub" => HeaderCounts,
+        "term" or "kafka" or "kafka-dlq" or "kafka-dlq-routes" or "http-floor" or "http" or "http-dlq" or "http-stub" => HeaderCounts,
         "session" => SeededHeaderCounts,
         "flat" when target == "term" => HeaderCounts,
         _ => [],
@@ -146,7 +146,7 @@ internal sealed record HarnessOptions(
         verb == "idle" ? IdleDests : TermDests,
         verb switch
         {
-            "kafka" or "kafka-dlq" or "http-floor" or "http" or "http-dlq" or "http-stub" => [0, 1, 4],
+            "kafka" or "kafka-dlq" or "kafka-dlq-routes" or "http-floor" or "http" or "http-dlq" or "http-stub" => [0, 1, 4],
             "session" => [1, 3],
             _ => [1],
         },

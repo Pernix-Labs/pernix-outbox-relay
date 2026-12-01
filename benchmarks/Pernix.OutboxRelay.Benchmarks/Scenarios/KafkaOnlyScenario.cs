@@ -12,7 +12,10 @@ internal static class KafkaOnlyScenario
 
     public static Task DeadLetterAsync(HarnessOptions options) => CellsAsync(options, "kafka-dlq", "dlq-msg", Workload.DeadLetter);
 
-    private static async Task CellsAsync(HarnessOptions options, string label, string unit, DeadLetterInfo? deadLetter)
+    public static Task DeadLetterRoutesAsync(HarnessOptions options) =>
+        CellsAsync(options, "kafka-dlq-routes", "dlq-msg", Workload.DeadLetter, routed: true);
+
+    private static async Task CellsAsync(HarnessOptions options, string label, string unit, DeadLetterInfo? deadLetter, bool routed = false)
     {
         foreach (var mode in options.Modes)
         {
@@ -21,19 +24,21 @@ internal static class KafkaOnlyScenario
                 var strict = mode == OrderingMode.Strict;
                 var n = options.Count ?? (strict ? 20_000 : 200_000);
                 var warm = options.Warm ?? (strict ? 5_000 : 50_000);
-                await CellAsync(label, unit, deadLetter, mode, headers, strict ? 1 : Window, n, warm, options.Rounds);
+                await CellAsync(label, unit, deadLetter, routed, mode, headers, strict ? 1 : Window, n, warm, options.Rounds);
             }
         }
     }
 
     private static async Task CellAsync(
-        string label, string unit, DeadLetterInfo? deadLetter, OrderingMode mode, int headers, int window, long n, long warm, int rounds)
+        string label, string unit, DeadLetterInfo? deadLetter, bool routed, OrderingMode mode, int headers, int window, long n, long warm, int rounds)
     {
         var name = $"{label} {mode} w{window} h{headers}";
         var sends = RoundUp(n, window);
-        var messages = Workload.Messages(1, window, headers, deadLetter);
+        var messages = Workload.Messages(1, window, headers, deadLetter, routed ? Workload.Route : null);
         var tasks = new ValueTask<DeliveryResult>[window];
-        await using var destination = deadLetter is null ? KafkaMock.Create(mode) : KafkaMock.CreateDeadLetter(mode);
+        await using var destination = deadLetter is null
+            ? KafkaMock.Create(mode)
+            : routed ? KafkaMock.CreateDeadLetterRoutes(mode) : KafkaMock.CreateDeadLetter(mode);
         await destination.ValidateAsync(CancellationToken.None);
 
         await RoundRunner.RunAsync(

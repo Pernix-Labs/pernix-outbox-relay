@@ -36,6 +36,8 @@ public sealed class AllocationGuardTests
         new("Term/1", "term --modes None,PerKey --dests null,kafka,http --headers 1 --batches 500 --n 200000 --warm 50000 --rounds 3", 200_000, Shape.Term, RunTimeout),
         new("Term/2", "term --modes None,PerKey --dests dlq --headers 1 --batches 500 --n 50000 --warm 10000 --rounds 3", 50_000, Shape.Term, RunTimeout),
         new("Term/3", "term --modes Strict --dests null,kafka,dlq,http --headers 1 --batches 500 --n 20000 --warm 5000 --rounds 3", 20_000, Shape.Term, RunTimeout),
+        new("Term/4", "term --modes None,PerKey --dests dlq-routes --headers 1 --batches 500 --n 50000 --warm 10000 --rounds 3", 50_000, Shape.Term, RunTimeout),
+        new("Term/5", "term --modes Strict --dests dlq-routes --headers 1 --batches 500 --n 20000 --warm 5000 --rounds 3", 20_000, Shape.Term, RunTimeout),
     ];
 
     private static readonly CellRun[] HttpRuns =

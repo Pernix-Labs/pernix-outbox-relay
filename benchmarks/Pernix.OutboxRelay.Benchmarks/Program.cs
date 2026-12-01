@@ -106,6 +106,9 @@ internal static class Verbs
             case "kafka-dlq":
                 await TimedAsync("kafka-dlq", KafkaOnlyScenario.DeadLetterAsync, options);
                 break;
+            case "kafka-dlq-routes":
+                await TimedAsync("kafka-dlq-routes", KafkaOnlyScenario.DeadLetterRoutesAsync, options);
+                break;
             case "session":
                 await TimedAsync("session", SessionScenario.RunAsync, options);
                 break;
