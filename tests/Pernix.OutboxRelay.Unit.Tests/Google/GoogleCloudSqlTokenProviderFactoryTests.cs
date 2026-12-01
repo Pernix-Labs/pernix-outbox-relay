@@ -106,7 +106,7 @@ public sealed class GoogleCloudSqlTokenProviderFactoryTests
 
         using var provider = services.BuildServiceProvider();
         Assert.Equal(
-            ["GoogleCloudSql", "GoogleManagedKafka"],
+            ["GoogleCloudSql", "GoogleCloudTelemetry", "GoogleManagedKafka"],
             provider.GetServices<ITokenProviderFactory>().Select(f => f.Kind).Order(StringComparer.Ordinal));
         var section = provider.GetRequiredService<TokenProviderSection>();
         Assert.Empty(section.Validate(new ConfigurationBuilder().Build()));

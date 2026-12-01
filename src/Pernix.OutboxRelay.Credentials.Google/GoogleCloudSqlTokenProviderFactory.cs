@@ -41,7 +41,7 @@ public sealed class GoogleCloudSqlTokenProviderFactory : ITokenProviderFactory
 
         // Cloud SQL refuses self-signed JWTs, so key-file ADC must exchange its key for an OAuth access token.
         var source = new ApplicationDefaultAccessTokenSource(
-            options.Scopes, GoogleCloudSqlOptions.DefaultScope, resolveAccountEmail: options.Principal is null, requireOAuthAccessToken: true, time, logger);
+            options.Scopes, [GoogleCloudSqlOptions.DefaultScope], resolveAccountEmail: options.Principal is null, requireOAuthAccessToken: true, time, logger);
         return new GoogleCloudSqlTokenProvider(name, options.Principal, source, logger);
     }
 }

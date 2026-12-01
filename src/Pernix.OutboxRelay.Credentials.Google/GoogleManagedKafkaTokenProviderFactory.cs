@@ -39,7 +39,7 @@ public sealed class GoogleManagedKafkaTokenProviderFactory : ITokenProviderFacto
         var options = RelayOptionsBinder.BindSection<GoogleManagedKafkaOptions>(settings, string.Empty, new List<string>());
         var logger = loggerFactory.CreateLogger("Pernix.OutboxRelay.Credentials.Google");
         var source = new ApplicationDefaultAccessTokenSource(
-            options.Scopes, GoogleManagedKafkaOptions.DefaultScope, resolveAccountEmail: options.Principal is null, requireOAuthAccessToken: false, time, logger);
+            options.Scopes, [GoogleManagedKafkaOptions.DefaultScope], resolveAccountEmail: options.Principal is null, requireOAuthAccessToken: false, time, logger);
         return new GoogleManagedKafkaTokenProvider(name, options.Principal, source, time, logger);
     }
 }

@@ -146,7 +146,7 @@ Or run the image: `ghcr.io/pernix-labs/pernix-outbox-relay:<version>`.
 | `Pernix.OutboxRelay.Outbox.PostgreSql` | Relay | PostgreSQL outbox provider (`AddPostgreSqlOutbox`). |
 | `Pernix.OutboxRelay.Destination.Kafka` | Relay | Kafka destination (`AddKafkaDestination`). |
 | `Pernix.OutboxRelay.Destination.Http` | Relay | Http destination (`AddHttpDestination`). |
-| `Pernix.OutboxRelay.Credentials.Google` | Relay | Token providers `GoogleManagedKafka` for GCP Managed Kafka and `GoogleCloudSql` for Cloud SQL IAM database authentication (`AddGoogleCredentials`). |
+| `Pernix.OutboxRelay.Credentials.Google` | Relay | Token providers `GoogleManagedKafka` for GCP Managed Kafka, `GoogleCloudSql` for Cloud SQL IAM database authentication and `GoogleCloudTelemetry` for OTLP export to Google Cloud Observability (`AddGoogleCredentials`). |
 
 Releases are cut from tags: `client/vX.Y.Z` publishes the three client packages, `relay/vX.Y.Z` publishes the image and the six relay packages at one version. Install every client package at one version. Packages are published to nuget.org and the image to GHCR. Released versions are the `relay/v*` and `client/v*` [tags](https://github.com/Pernix-Labs/pernix-outbox-relay/tags) ([Release](docs/development.md#release)).
 

@@ -12,9 +12,13 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     // can never outlive a token the library hands out, so it is safe for any credential whose expiry is unknown.
     internal static readonly TimeSpan FallbackLifetime = TimeSpan.FromSeconds(30);
 
+    // Best-effort email lookup bound. Below the OTLP default HttpClient.Timeout (10 s) that also bounds the token wait.
+    internal static readonly TimeSpan BestEffortEmailTimeout = TimeSpan.FromSeconds(2);
+
     private readonly string[] scopes;
     private readonly bool resolveAccountEmail;
     private readonly bool requireOAuthAccessToken;
+    private readonly bool accountEmailBestEffort;
     private readonly TimeProvider time;
     private readonly ILogger logger;
     private readonly Func<CancellationToken, Task<GoogleCredential>> credentialFactory;
@@ -22,12 +26,19 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     private readonly HttpClient metadata;
     private GoogleCredential? credential;
     private string? computeEmail;
+    private bool accountEmailUnavailable;
     private int expiryFallbackLogged;
 
     public ApplicationDefaultAccessTokenSource(
-        IReadOnlyList<string>? scopes, string defaultScope, bool resolveAccountEmail, bool requireOAuthAccessToken, TimeProvider time, ILogger logger)
-        : this(scopes, defaultScope, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
-            MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")))
+        IReadOnlyList<string>? scopes,
+        IReadOnlyList<string> defaultScopes,
+        bool resolveAccountEmail,
+        bool requireOAuthAccessToken,
+        TimeProvider time,
+        ILogger logger,
+        bool accountEmailBestEffort = false)
+        : this(scopes, defaultScopes, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
+            MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")), accountEmailBestEffort)
     {
     }
 
@@ -37,18 +48,25 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     // Test seam: ADC detection caches process-wide and may find a developer's gcloud file, so tests pass the credential directly.
     internal ApplicationDefaultAccessTokenSource(
         IReadOnlyList<string>? scopes,
-        string defaultScope,
+        IReadOnlyList<string> defaultScopes,
         bool resolveAccountEmail,
         bool requireOAuthAccessToken,
         TimeProvider time,
         ILogger logger,
         Func<CancellationToken, Task<GoogleCredential>> credentialFactory,
-        Uri metadataEmailUrl)
+        Uri metadataEmailUrl,
+        bool accountEmailBestEffort = false)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(defaultScope);
-        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [defaultScope];
+        ArgumentNullException.ThrowIfNull(defaultScopes);
+        if (defaultScopes.Count == 0)
+        {
+            throw new ArgumentException("At least one default scope is required.", nameof(defaultScopes));
+        }
+
+        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [.. defaultScopes];
         this.resolveAccountEmail = resolveAccountEmail;
         this.requireOAuthAccessToken = requireOAuthAccessToken;
+        this.accountEmailBestEffort = accountEmailBestEffort;
         this.time = time ?? throw new ArgumentNullException(nameof(time));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         this.credentialFactory = credentialFactory ?? throw new ArgumentNullException(nameof(credentialFactory));
@@ -64,8 +82,30 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
 
         var accessToken = await ((ITokenAccess)credential).GetAccessTokenForRequestAsync(null, cancellationToken).ConfigureAwait(false);
         var expiresAt = ExpiryOf(underlying, accessToken) ?? JwtExpiryOf(accessToken) ?? FallbackExpiry(credentialType);
-        var email = resolveAccountEmail ? await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false) : null;
+        var email = resolveAccountEmail && !accountEmailUnavailable ? await AccountEmailOrNullAsync(underlying, cancellationToken).ConfigureAwait(false) : null;
         return new GoogleAccessToken(accessToken, expiresAt, email, credentialType);
+    }
+
+    // Best effort: the token was fetched, so a failed or timed-out email lookup yields no email and is not retried.
+    // Its own short bound settles the lookup before the caller deadline (OTLP HttpClient.Timeout), so the token is kept.
+    private async ValueTask<string?> AccountEmailOrNullAsync(ICredential underlying, CancellationToken cancellationToken)
+    {
+        if (!accountEmailBestEffort)
+        {
+            return await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(BestEffortEmailTimeout);
+        try
+        {
+            return await AccountEmailAsync(underlying, bounded.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            accountEmailUnavailable = true;
+            return null;
+        }
     }
 
     public void Dispose() => metadata.Dispose();

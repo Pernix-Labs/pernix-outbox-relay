@@ -18,11 +18,13 @@ All sources are loaded once at startup. There is no reload. A config change need
 | `EnvironmentName` | none | Logged at startup. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | SDK default | OTLP collector endpoint. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | SDK default | OTLP protocol (`grpc` or `http/protobuf`). |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | Static headers on every export request, `key1=value1,key2=value2`. Must not set `Authorization` when [OTLP export authorization](#otlp-export-authorization) is on. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Export request timeout in milliseconds. With OTLP export authorization it also bounds the token wait. |
 | `OTEL_SERVICE_NAME` | `SERVICE_NAME` | Overrides OTel `service.name`. |
-| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra OTel resource attributes. Overrides `service.name` if set there. |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra OTel resource attributes. Overrides `service.name` if set there. Google Cloud Observability needs `gcp.project_id=<project>` here. |
 | `KESTREL__ENDPOINTS__DIAGNOSTICS__URL` | `http://+:5612` | Diagnostics (health) listener. |
 
-An unreachable OTLP collector does not affect startup.
+The image's exporter (`AddOtlpExporter()`, OpenTelemetry .NET 1.20.1) reads only the generic `OTEL_EXPORTER_OTLP_*` variables above and ignores the per-signal variants (`OTEL_EXPORTER_OTLP_TRACES_*`, `OTEL_EXPORTER_OTLP_METRICS_*`). Traces and metrics share one endpoint, protocol, header set and timeout. An unreachable OTLP collector does not affect startup.
 
 ## Outbox configuration
 
@@ -462,7 +464,7 @@ OutboxRelay__KafkaCredentials__Aiven__Password=<from secret>
 
 ## Token providers
 
-`OutboxRelay:TokenProviders:<name>` defines a bearer token source. Kafka `Security.Sasl.TokenProvider` and `Outboxes[].Database.PasswordTokenProvider` ([PostgreSQL token password](#postgresql-token-password)) name one. The section belongs to Core, so a Kafka cluster and an outbox can name the same entry. Each entry has `Kind` and one block named exactly like the `Kind` value with that kind's settings:
+`OutboxRelay:TokenProviders:<name>` defines a bearer token source. Kafka `Security.Sasl.TokenProvider`, `Outboxes[].Database.PasswordTokenProvider` ([PostgreSQL token password](#postgresql-token-password)) and `Telemetry.Otlp.AuthorizationTokenProvider` ([OTLP export authorization](#otlp-export-authorization)) name one. The section belongs to Core, so a Kafka cluster and an outbox can name the same entry. Each entry has `Kind` and one block named exactly like the `Kind` value with that kind's settings:
 
 ```json
 {
@@ -479,7 +481,7 @@ OutboxRelay__KafkaCredentials__Aiven__Password=<from secret>
 
 | Setting | Default | Rule |
 |---|---|---|
-| `TokenProviders.<name>.Kind` | required | A registered kind. The image registers `GoogleManagedKafka` and `GoogleCloudSql`. |
+| `TokenProviders.<name>.Kind` | required | A registered kind. The image registers `GoogleManagedKafka`, `GoogleCloudSql` and `GoogleCloudTelemetry`. |
 | `TokenProviders.<name>.<Kind>` | none | The kind's settings. Optional when the kind needs none. The block name and `Kind` are case-insensitive. Any other key in the entry is refused. |
 
 Startup failures, configuration stage:
@@ -489,7 +491,7 @@ Startup failures, configuration stage:
 - `OutboxRelay.TokenProviders[<name>]: unknown setting '<key>'`
 - the kind's own failures under `OutboxRelay.TokenProviders[<name>].<Kind>`.
 
-An entry no cluster or outbox names is validated but never created, so it fetches nothing. Each named entry has one cache per process, shared by every client that names it. No token is fetched in the configuration stage. The first fetch happens when a consumer first asks for a token: the database check for an outbox, the topic describe in the destination stage for a Kafka cluster.
+An entry no cluster, outbox or telemetry reference names is validated but never created, so it fetches nothing. Each named entry has one cache per process, shared by every client that names it. No token is fetched in the configuration stage. The first fetch happens when a consumer first asks for a token: the database check for an outbox, the topic describe in the destination stage for a Kafka cluster, the first export request for OTLP export authorization.
 
 ### `GoogleManagedKafka`
 
@@ -508,7 +510,7 @@ The token's expiry is the access token's expiry. A credential that reports no ex
 
 | Event | Name | Level | When |
 |---|---|---|---|
-| 400 | `GoogleTokenProviderReady` | Information | Once per token provider, on its first successful fetch: credential type and principal (an email, not a secret). Shows which identity the relay actually uses. |
+| 400 | `GoogleTokenProviderReady` | Information | Once per `GoogleManagedKafka` or `GoogleCloudTelemetry` token provider, on its first successful fetch: credential type and principal (an email, not a secret). Shows which identity the relay actually uses. |
 | 401 | `GoogleTokenExpiryUnknown` | Debug | The credential reports no access token expiry and the token is not a JWT with `exp`. The 30 second fallback applies. |
 | 402 | `GoogleCloudSqlTokenProviderReady` | Information | Once per `GoogleCloudSql` token provider, on its first successful fetch, in place of 400: credential type, IAM email and Cloud SQL database user name. Never the token. |
 
@@ -530,6 +532,78 @@ Failures: `...GoogleCloudSql.Principal: must not be empty`, `...GoogleCloudSql.S
 **IAM.** The instance needs the flag `cloudsql.iam_authentication=on` and an IAM database user for the identity. The identity needs `roles/cloudsql.instanceUser`, plus `roles/cloudsql.client` for the Cloud SQL Auth Proxy or the Cloud Run Cloud SQL connection. Without them the server rejects the token (`28P01` or `28000`). Cloud Run deployment: [runbook, Cloud Run + Cloud SQL](runbook.md#2f-cloud-run--cloud-sql-iam-database-authentication).
 
 The token's expiry is the access token's expiry, with the same fallback and event 401 as `GoogleManagedKafka`. With no ADC each fetch fails with `InvalidOperationException`.
+
+### `GoogleCloudTelemetry`
+
+Package `Pernix.OutboxRelay.Credentials.Google`, registered with `AddGoogleCredentials()`. The image registers it. It takes an OAuth2 access token from Google ADC for the Google Cloud Telemetry API (`https://telemetry.googleapis.com`), used through `Telemetry.Otlp.AuthorizationTokenProvider` ([OTLP export authorization](#otlp-export-authorization)). ADC is found as for [`GoogleManagedKafka`](#googlemanagedkafka). The token is always an OAuth access token from the metadata server or Google's token endpoint. A service account key file never yields a self-signed JWT.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `GoogleCloudTelemetry.Scopes` | `["https://www.googleapis.com/auth/trace.append", "https://www.googleapis.com/auth/monitoring.write"]` | Each entry an absolute `https` URI. An empty list uses the default. The default covers traces and metrics with least privilege. Set `["https://www.googleapis.com/auth/cloud-platform"]` to widen it. |
+
+Failures: `...GoogleCloudTelemetry.Scopes[<i>]: must be an absolute https URI`, and `unknown setting` for any other key. The kind has no `Principal`: the token's principal is the ADC account email, or none.
+
+**IAM.** The identity needs `roles/telemetry.tracesWriter` for traces and `roles/monitoring.metricWriter` for metrics. The project needs the Telemetry, Cloud Trace and Cloud Monitoring APIs enabled. Without them the endpoint rejects the export (403). Cloud Run deployment: [runbook, Cloud Run + Google Cloud Observability](runbook.md#2g-cloud-run--google-cloud-observability).
+
+The first successful fetch logs event 400 with the credential type and account email. The token's expiry is the access token's expiry, with the same fallback and event 401 as `GoogleManagedKafka`.
+
+## OTLP export authorization
+
+`OutboxRelay:Telemetry:Otlp:AuthorizationTokenProvider` names a [token provider](#token-providers). Its token becomes the `Authorization: Bearer <token>` header of every OTLP trace and metric export request. Use it for an endpoint that takes short-lived tokens, such as Google Cloud Observability with [`GoogleCloudTelemetry`](#googlecloudtelemetry).
+
+```json
+{
+  "OutboxRelay": {
+    "Telemetry": { "Otlp": { "AuthorizationTokenProvider": "telemetry" } },
+    "TokenProviders": { "telemetry": { "Kind": "GoogleCloudTelemetry" } }
+  }
+}
+```
+
+As env vars: `OutboxRelay__Telemetry__Otlp__AuthorizationTokenProvider=telemetry` and `OutboxRelay__TokenProviders__telemetry__Kind=GoogleCloudTelemetry`.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `Telemetry.Otlp.AuthorizationTokenProvider` | none | An entry in `TokenProviders` (case-insensitive). Non-empty when set. |
+
+The image owns this setting. A host that embeds `Pernix.OutboxRelay.Hosting` owns its OpenTelemetry pipeline, see [Embedding, telemetry](embedding.md#4-add-relay-telemetry-opt-in).
+
+**Absent.** Without the setting, export is unchanged: the same exporters, configured only by `OTEL_EXPORTER_OTLP_*`, no endpoint or header check and no token provider resolved. Any other key under `OutboxRelay:Telemetry` or `OutboxRelay:Telemetry:Otlp` is refused either way.
+
+**Rules when set.**
+
+- **One token for traces and metrics.** Both exporters use the one cache of the named entry. A Kafka cluster or outbox naming the same entry shares that cache too.
+- **Both protocols.** `grpc` and `http/protobuf` carry the header. The token is read per request, so a rotated token is used from the next request on, retries included.
+- **Static headers.** Other headers in `OTEL_EXPORTER_OTLP_HEADERS` (for example `x-goog-user-project`) are sent unchanged beside `Authorization`. `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_EXPORTER_OTLP_METRICS_HEADERS` must not set `Authorization` (any case). Startup refuses it rather than pick one. The exporter ignores the two per-signal header variables, but startup still checks them.
+- **Endpoint floor.** The effective endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`, else the SDK default for `OTEL_EXPORTER_OTLP_PROTOCOL`: `http://localhost:4317` for `grpc` and `http://localhost:4318` for `http/protobuf`) must use `https`, or `http` to a loopback host: `localhost` (any case), an IPv4 address in `127.0.0.0/8`, or `::1`. The host is read as text, with no DNS lookup. An IPv4-mapped IPv6 address such as `::ffff:127.0.0.1` is not loopback. `https` verifies the server certificate and host name against the system CA store, with no off switch.
+
+**Failure isolation.** A token failure fails telemetry export only:
+
+- Startup never waits for a telemetry token, and a failing token fails neither startup, `/readyz` nor `/livez`. Delivery is not affected.
+- A failed or slow fetch fails that export request. No request goes out without `Authorization`. The SDK drops or retries the batch by its own policy.
+- The wait is bounded by the exporter timeout, `OTEL_EXPORTER_OTLP_TIMEOUT` (default 10 s). A fetch still running at the bound continues in the cache, and a later export uses it.
+- The relay logs event 10 once when failures start and event 11 once when an export authorizes again. No restart is needed.
+
+| Event | Name | Level | When |
+|---|---|---|---|
+| 10 | `OtlpAuthorizationFailed` | Warning | First token failure of a streak: token provider name and reason (`timeout`, or the exception type and its HTTP status or socket error). |
+| 11 | `OtlpAuthorizationRecovered` | Information | First authorized export after a streak: token provider name. |
+
+Neither event, nor any startup failure, carries a token, a header value or URL parts beyond scheme and host. The relay does not inspect export responses: a rejected token (401, 403) or rejected data (400) shows only in the SDK's self-diagnostics ([runbook, Cloud Run + Google Cloud Observability](runbook.md#2g-cloud-run--google-cloud-observability)).
+
+**Project attribution.** The relay derives no project. Set `gcp.project_id=<project>` in `OTEL_RESOURCE_ATTRIBUTES` for Google Cloud Observability, which rejects data without it. Set `x-goog-user-project` in `OTEL_EXPORTER_OTLP_HEADERS` only when needed (user credentials), once.
+
+Startup failures, configuration stage:
+
+- `OutboxRelay.Telemetry: unknown setting '<key>'`
+- `OutboxRelay.Telemetry.Otlp: unknown setting '<key>'`
+- `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: must not be empty`
+- `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: token provider '<name>' is not defined in TokenProviders`
+- `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: <variable> must not set header 'Authorization'`, where `<variable>` is the `OTEL_EXPORTER_OTLP_*HEADERS` variable that sets it.
+- `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: <variable> must be an absolute URI`
+- `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: <variable> must use https, or http to a loopback host (host '<host>')`, where `<variable>` is the endpoint variable in effect, or `default` for the SDK default.
+
+A failure that applies to both signals is listed once.
 
 ## Http
 
@@ -769,6 +843,8 @@ No request goes to `Url` or a `Routes` URL. Failures name the destination and ho
 | 302 | `HttpProbeFailed` | Warning | Startup probe failed: destination, host, method, status code or exception type. |
 
 The relay never logs a URL path or query, header values, body, response body or credentials. Delivery outcomes use the Core metrics and events, see [Metrics](#metrics).
+
+Logs never go to OTLP. The image exports traces and metrics only, with or without [OTLP export authorization](#otlp-export-authorization).
 
 Request duration comes from .NET's own `System.Net.Http` meter (`http.client.request.duration`), not a relay instrument. Add it in an embedded host:
 

@@ -357,6 +357,131 @@ Troubleshooting:
 | Startup failure or event 104 with an exception type and no SqlState, on a direct private IP | TLS verification failed: wrong or outdated `Root Certificate`, or `VerifyFull` against the per-instance CA on an IP | Use `SSL Mode=VerifyCA` with the server CA from `gcloud sql instances describe`. Refresh the secret after a CA rotation. |
 | `database unreachable (token provider 'CloudSql' reported no principal; set Username in the connection string)` | ADC reports no email (gcloud user login, external account credentials) and `Principal` is unset | Set `OutboxRelay__TokenProviders__CloudSql__GoogleCloudSql__Principal` to the identity's email, or `Username` in the connection string. |
 
+### 2g. Cloud Run + Google Cloud Observability
+
+The 2e deployment exporting traces and metrics straight to Google Cloud Observability through the Telemetry API (`https://telemetry.googleapis.com`), with no collector. The `GoogleCloudTelemetry` token provider supplies the Cloud Run service account's access token as the `Authorization` header of each export request. No telemetry secret is stored. Logs are not exported: they stay on stdout, where Cloud Logging collects them. Settings: [OTLP export authorization](configuration.md#otlp-export-authorization), [`GoogleCloudTelemetry`](configuration.md#googlecloudtelemetry).
+
+Prerequisites, in addition to 2e:
+
+- The Telemetry, Cloud Trace and Cloud Monitoring APIs:
+
+  ```sh
+  gcloud services enable telemetry.googleapis.com cloudtrace.googleapis.com monitoring.googleapis.com --project=<PROJECT_ID>
+  ```
+
+- `roles/telemetry.tracesWriter` and `roles/monitoring.metricWriter` for the service account:
+
+  ```sh
+  gcloud projects add-iam-policy-binding <PROJECT_ID> \
+    --member=serviceAccount:outbox-relay@<PROJECT_ID>.iam.gserviceaccount.com \
+    --role=roles/telemetry.tracesWriter
+  gcloud projects add-iam-policy-binding <PROJECT_ID> \
+    --member=serviceAccount:outbox-relay@<PROJECT_ID>.iam.gserviceaccount.com \
+    --role=roles/monitoring.metricWriter
+  ```
+
+- Egress to `telemetry.googleapis.com`. With `--vpc-egress=private-ranges-only`, as in the deploy below, public Google APIs go out directly.
+
+Deploy, the 2e command unchanged:
+
+```sh
+gcloud run deploy outbox-relay \
+  --image=<registry>/outbox-relay:<version> \
+  --service-account=outbox-relay@<PROJECT_ID>.iam.gserviceaccount.com \
+  --network=<vpc> --subnet=<subnet-with-kafka-access> --vpc-egress=private-ranges-only \
+  --no-cpu-throttling --min-instances=1 \
+  --set-secrets=OutboxRelay__ConnectionStrings__Main=<secret>:latest \
+  --env-vars-file=relay.env.yaml
+```
+
+`relay.env.yaml`, the 2e block plus three `OTEL_*` lines, the `telemetry` token provider and the reference to it. Replace `<PROJECT_ID>` with the project ID, not its number. `CloudRunTelemetryExampleTests` loads this block and validates it.
+
+```yaml
+# relay.env.yaml (Google Cloud Observability)
+SERVICE_VERSION: "<version>"
+HostOptions__ShutdownTimeout: "00:00:09"
+OTEL_EXPORTER_OTLP_ENDPOINT: "https://telemetry.googleapis.com"
+OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"
+OTEL_RESOURCE_ATTRIBUTES: "gcp.project_id=<PROJECT_ID>"
+OutboxRelay__StopBudget: "00:00:08"
+OutboxRelay__Telemetry__Otlp__AuthorizationTokenProvider: "telemetry"
+OutboxRelay__TokenProviders__telemetry__Kind: "GoogleCloudTelemetry"
+OutboxRelay__TokenProviders__Gcp__Kind: "GoogleManagedKafka"
+OutboxRelay__KafkaClusters__Main__BootstrapServers: "bootstrap.<cluster-id>.<region>.managedkafka.<PROJECT_ID>.cloud.goog:9092"
+OutboxRelay__KafkaClusters__Main__Security__Protocol: "SaslSsl"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__Mechanism: "OAuthBearer"
+OutboxRelay__KafkaClusters__Main__Security__Sasl__TokenProvider: "Gcp"
+OutboxRelay__Destinations__0__Name: "Events"
+OutboxRelay__Destinations__0__Transport: "Kafka"
+OutboxRelay__Destinations__0__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__0__Kafka__Topic: "<topic>"
+OutboxRelay__Destinations__1__Name: "EventsDlq"
+OutboxRelay__Destinations__1__Transport: "Kafka"
+OutboxRelay__Destinations__1__Kafka__Cluster: "Main"
+OutboxRelay__Destinations__1__Kafka__Topic: "<dead-letter-topic>"
+OutboxRelay__Outboxes__0__Name: "Main"
+OutboxRelay__Outboxes__0__Destination: "Events"
+OutboxRelay__Outboxes__0__Database__Provider: "PostgreSql"
+OutboxRelay__Outboxes__0__Database__Connection: "Main"
+OutboxRelay__Outboxes__0__Database__Table: "public.outbox"
+OutboxRelay__Outboxes__0__Polling__Interval: "00:00:01"
+OutboxRelay__Outboxes__0__Polling__BatchSize: "500"
+OutboxRelay__Outboxes__0__Retry__MaxRetryAttempts: "3"
+OutboxRelay__Outboxes__0__Retry__InitialDelay: "00:00:10"
+OutboxRelay__Outboxes__0__Retry__BackoffMultiplier: "2.0"
+OutboxRelay__Outboxes__0__Retry__MaxDelay: "00:05:00"
+OutboxRelay__Outboxes__0__DeadLetter__Destination: "EventsDlq"
+OutboxRelay__Outboxes__0__Ordering__Mode: "PerKey"
+OutboxRelay__Outboxes__0__Ordering__OnPermanentFailure: "Continue"
+```
+
+`gcp.project_id` tells the Telemetry API which project the data belongs to. The relay does not derive it. To add more resource attributes, separate them with commas: `"gcp.project_id=<PROJECT_ID>,deployment.environment=prod"`.
+
+**gRPC.** Set `OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"` and keep the endpoint. The exporter reaches `telemetry.googleapis.com:443` over HTTP/2 with the same header.
+
+**`x-goog-user-project`.** Leave it unset on Cloud Run: a service account token already belongs to its project. Set it only when ADC is a user login (`gcloud auth application-default login`, a local run), and only once, in `OTEL_EXPORTER_OTLP_HEADERS: "x-goog-user-project=<PROJECT_ID>"`. The relay never adds it. A request that carries it twice fails.
+
+**Startup rule.** Startup does not fetch a telemetry token and does not fail on one. Token failures after start fail export only: `/readyz` stays 200 and delivery continues. The relay logs `GoogleTokenProviderReady` (event 400) for `telemetry` with the service account email on the first export, beside the event 400 of the `Gcp` provider.
+
+| Event | Name | Level | When |
+|---|---|---|---|
+| 10 | `OtlpAuthorizationFailed` | Warning | Export authorization started failing: token provider name and reason. Once per streak. |
+| 11 | `OtlpAuthorizationRecovered` | Information | Export authorized again after event 10. |
+| 400 | `GoogleTokenProviderReady` | Information | First token of the `telemetry` provider: credential type and service account email. |
+
+**SDK self-diagnostics.** The relay does not see export responses. A 400, 403 or other rejection shows only in the OpenTelemetry SDK's self-diagnostics log. The SDK reads `OTEL_DIAGNOSTICS.json` from the working directory, `/app` in the image, and writes `<process>.<pid>.log` to `LogDirectory`. Cloud Run offers no shell to read that file, so reproduce locally with a derived image:
+
+```sh
+cat > OTEL_DIAGNOSTICS.json <<'EOF'
+{ "LogDirectory": "/otel-diag", "FileSize": 1024, "LogLevel": "Warning" }
+EOF
+printf 'FROM <registry>/outbox-relay:<version>\nCOPY OTEL_DIAGNOSTICS.json /app/\n' > Dockerfile.diag
+docker build -f Dockerfile.diag -t outbox-relay-diag .
+mkdir -p otel-diag && chmod 777 otel-diag
+sed -n 's/^\([A-Za-z0-9_]*\): "\(.*\)"$/\1=\2/p' relay.env.yaml > relay.env
+docker run --rm --env-file=relay.env \
+  -e OutboxRelay__ConnectionStrings__Main='<connection-string>' \
+  -e OTEL_EXPORTER_OTLP_HEADERS='x-goog-user-project=<PROJECT_ID>' \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+  -v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro" \
+  -v "$PWD/otel-diag:/otel-diag" \
+  outbox-relay-diag
+```
+
+The relay must start for export to run, so the database and broker must be reachable from the container. The log names the HTTP status or gRPC status of each failed export. Remove the file once done: the log grows to `FileSize` KiB and wraps.
+
+Troubleshooting:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `OtlpAuthorizationFailed` (event 10) naming `telemetry` and an exception type | The token fetch failed: no ADC in the container, or the metadata server or token endpoint is unreachable | On Cloud Run, check `--service-account` and egress to `metadata.google.internal`. Locally, run `gcloud auth application-default login` or set `GOOGLE_APPLICATION_CREDENTIALS`. Export resumes on its own (event 11). |
+| Event 10 with reason `timeout` | The token fetch took longer than `OTEL_EXPORTER_OTLP_TIMEOUT` | The fetch continues and the next export uses it. If it repeats, check the metadata server path as above. |
+| No event 10, nothing in Cloud Trace or Monitoring, self-diagnostics show 403 or `PERMISSION_DENIED` | The service account lacks `roles/telemetry.tracesWriter` or `roles/monitoring.metricWriter`, or the Telemetry, Cloud Trace or Cloud Monitoring API is not enabled | Run the prerequisites. One signal missing points at that signal's role. |
+| Token works and no event 10, but nothing appears in Cloud Trace or Monitoring, and self-diagnostics show 400 or `INVALID_ARGUMENT` | `gcp.project_id` is missing from `OTEL_RESOURCE_ATTRIBUTES`, or names a wrong project | Set `OTEL_RESOURCE_ATTRIBUTES: "gcp.project_id=<PROJECT_ID>"` and redeploy. |
+| Self-diagnostics show requests failing after `x-goog-user-project` was set | The header is sent twice | Set it once, in `OTEL_EXPORTER_OTLP_HEADERS` only, and only for user credentials. |
+| `StartupFailed` with `OutboxRelay.Telemetry.Otlp.AuthorizationTokenProvider: OTEL_EXPORTER_OTLP_HEADERS must not set header 'Authorization'` | A static `Authorization` header is set beside the token provider | Remove it from `OTEL_EXPORTER_OTLP_HEADERS`. |
+| `StartupFailed` with `... OTEL_EXPORTER_OTLP_ENDPOINT must use https, or http to a loopback host (host '<host>')` | The endpoint is `http` to a remote host | Use `https://telemetry.googleapis.com`. |
+
 ## 3. Database prerequisites
 
 - **DDL.** The domain applies [`V001__create_outbox.sql`](../sql/postgresql/V001__create_outbox.sql) with its own migration tool. The relay never runs DDL. The `route` column is required: startup refuses an outbox table without it. Startup also refuses an outbox table whose relay columns differ from V001 in type or nullability, so apply the script's column definitions unchanged.
