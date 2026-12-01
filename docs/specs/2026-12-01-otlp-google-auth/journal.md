@@ -30,3 +30,5 @@ run: run_8f37d90126ab
 - 2026-12-01T19:14:32Z closeout — all 6 coords approved; closeout docs 7090569
 - 2026-12-01T19:17:36Z note — closeout review: no high findings; rework task_fd48a5cf7cae for R1 proxy on http loopback, R2 handler scheme check, R3 cancel-vs-timeout reason, R4 unobserved fault, R5 best-effort email for GoogleCloudTelemetry; skipped validator strictness (Req1 AC4), client disposal, refresh-on-401
 - 2026-12-01T19:24:23Z note — review rework 8ad74d7: R1-R5 confirmed real and fixed; unit 2205 green, telemetry integration 17/17
+- 2026-12-01T19:25:49Z note — second review of 8ad74d7: no major defects; rework task_332243322312 for S1 bounded best-effort email lookup, S2 handler cache-miss test, S3 factory transport test; skipped timing-test hardening
+- 2026-12-01T19:27:36Z note — review rework 2 c685474: S1-S3 fixed, unit 2210 green; review closed
