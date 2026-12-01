@@ -84,8 +84,9 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
         TimeProvider? time = null,
         ILogger? logger = null,
         string defaultScope = GoogleManagedKafkaOptions.DefaultScope,
-        bool requireOAuthAccessToken = false) =>
-        new(scopes, defaultScope, resolveAccountEmail, requireOAuthAccessToken, time ?? TimeProvider.System, logger ?? NullLogger.Instance,
+        bool requireOAuthAccessToken = false,
+        IReadOnlyList<string>? defaultScopes = null) =>
+        new(scopes, defaultScopes ?? [defaultScope], resolveAccountEmail, requireOAuthAccessToken, time ?? TimeProvider.System, logger ?? NullLogger.Instance,
             _ => Task.FromResult(credential), new Uri(baseUrl + EmailPath));
 
     private GoogleCredential Compute() =>
@@ -148,7 +149,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     public async Task Email_failure_reports_status_only()
     {
         using var source = new ApplicationDefaultAccessTokenSource(
-            null, GoogleManagedKafkaOptions.DefaultScope, true, false, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()), new Uri(baseUrl + "/missing"));
+            null, [GoogleManagedKafkaOptions.DefaultScope], true, false, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()), new Uri(baseUrl + "/missing"));
 
         var ex = await Assert.ThrowsAsync<HttpRequestException>(() => source.GetAsync(CancellationToken.None).AsTask());
 
@@ -260,6 +261,24 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Telemetry_key_file_credential_gets_an_oauth_token_not_a_self_signed_jwt()
+    {
+        using var rsa = RSA.Create(2048);
+        var account = new ServiceAccountCredential(
+            new ServiceAccountCredential.Initializer(FakeEmail, baseUrl + OAuthTokenPath) { UseJwtAccessWithScopes = true }
+                .FromPrivateKey(rsa.ExportPkcs8PrivateKeyPem()));
+        using var source = Source(
+            GoogleCredential.FromServiceAccountCredential(account), defaultScopes: GoogleCloudTelemetryOptions.DefaultScopes, requireOAuthAccessToken: true);
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(FakeAccessToken, token.AccessToken);
+        Assert.Null(ApplicationDefaultAccessTokenSource.JwtExpiryOf(token.AccessToken));
+        Assert.Equal(FakeEmail, token.AccountEmail);
+        Assert.Single(requests, r => r.Path == OAuthTokenPath);
+    }
+
+    [Fact]
     public async Task Without_the_guard_self_signed_jwt_key_stays_local()
     {
         using var rsa = RSA.Create(2048);
@@ -273,6 +292,48 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
         Assert.NotEqual(FakeAccessToken, token.AccessToken);
         Assert.NotNull(ApplicationDefaultAccessTokenSource.JwtExpiryOf(token.AccessToken));
         Assert.Empty(requests);
+    }
+
+    [Fact]
+    public async Task Telemetry_default_scopes_reach_the_token_request_in_order()
+    {
+        using var source = Source(Compute(), defaultScopes: GoogleCloudTelemetryOptions.DefaultScopes, requireOAuthAccessToken: true);
+
+        await source.GetAsync(CancellationToken.None);
+
+        var tokenRequest = Assert.Single(requests, r => r.Path == ComputeTokenPath);
+        Assert.Contains(string.Join(",", GoogleCloudTelemetryOptions.DefaultScopes), tokenRequest.Query, StringComparison.Ordinal);
+        Assert.DoesNotContain(GoogleManagedKafkaOptions.DefaultScope, tokenRequest.Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Empty_scopes_fall_back_to_the_defaults()
+    {
+        using var source = Source(Compute(), scopes: [], defaultScopes: GoogleCloudTelemetryOptions.DefaultScopes);
+
+        await source.GetAsync(CancellationToken.None);
+
+        var tokenRequest = Assert.Single(requests, r => r.Path == ComputeTokenPath);
+        Assert.Contains(string.Join(",", GoogleCloudTelemetryOptions.DefaultScopes), tokenRequest.Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Configured_scopes_replace_the_telemetry_defaults()
+    {
+        using var source = Source(Compute(), scopes: ["https://www.googleapis.com/auth/cloud-platform"], defaultScopes: GoogleCloudTelemetryOptions.DefaultScopes);
+
+        await source.GetAsync(CancellationToken.None);
+
+        var tokenRequest = Assert.Single(requests, r => r.Path == ComputeTokenPath);
+        Assert.Contains("https://www.googleapis.com/auth/cloud-platform", tokenRequest.Query, StringComparison.Ordinal);
+        Assert.DoesNotContain("trace.append", tokenRequest.Query, StringComparison.Ordinal);
+        Assert.DoesNotContain("monitoring.write", tokenRequest.Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Empty_default_scopes_are_refused()
+    {
+        Assert.Throws<ArgumentException>(() => Source(Compute(), defaultScopes: []));
     }
 
     [Theory]
@@ -290,7 +351,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     {
         var calls = 0;
         using var source = new ApplicationDefaultAccessTokenSource(
-            null, GoogleManagedKafkaOptions.DefaultScope, true, false, TimeProvider.System, NullLogger.Instance,
+            null, [GoogleManagedKafkaOptions.DefaultScope], true, false, TimeProvider.System, NullLogger.Instance,
             _ => ++calls == 1 ? throw new InvalidOperationException("no ADC") : Task.FromResult(Compute()),
             new Uri(baseUrl + EmailPath));
 

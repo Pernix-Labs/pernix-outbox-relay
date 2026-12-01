@@ -25,8 +25,8 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     private int expiryFallbackLogged;
 
     public ApplicationDefaultAccessTokenSource(
-        IReadOnlyList<string>? scopes, string defaultScope, bool resolveAccountEmail, bool requireOAuthAccessToken, TimeProvider time, ILogger logger)
-        : this(scopes, defaultScope, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
+        IReadOnlyList<string>? scopes, IReadOnlyList<string> defaultScopes, bool resolveAccountEmail, bool requireOAuthAccessToken, TimeProvider time, ILogger logger)
+        : this(scopes, defaultScopes, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
             MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")))
     {
     }
@@ -37,7 +37,7 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     // Test seam: ADC detection caches process-wide and may find a developer's gcloud file, so tests pass the credential directly.
     internal ApplicationDefaultAccessTokenSource(
         IReadOnlyList<string>? scopes,
-        string defaultScope,
+        IReadOnlyList<string> defaultScopes,
         bool resolveAccountEmail,
         bool requireOAuthAccessToken,
         TimeProvider time,
@@ -45,8 +45,13 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
         Func<CancellationToken, Task<GoogleCredential>> credentialFactory,
         Uri metadataEmailUrl)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(defaultScope);
-        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [defaultScope];
+        ArgumentNullException.ThrowIfNull(defaultScopes);
+        if (defaultScopes.Count == 0)
+        {
+            throw new ArgumentException("At least one default scope is required.", nameof(defaultScopes));
+        }
+
+        this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [.. defaultScopes];
         this.resolveAccountEmail = resolveAccountEmail;
         this.requireOAuthAccessToken = requireOAuthAccessToken;
         this.time = time ?? throw new ArgumentNullException(nameof(time));
