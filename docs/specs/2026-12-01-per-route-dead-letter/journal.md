@@ -14,3 +14,32 @@ run: run_e6f0af07d357
 - 2026-12-01T04:53:29Z gate — ask on task_4d72d33df2ed (status completed): approve tasks.md
 - 2026-12-01T04:53:45Z gate — tasks.md approve (foreman: task 8 allocation measurement runs alone, no concurrent Docker runs from 6/7)
 - 2026-12-01T04:53:47Z dag-materialized — 9 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_e6f0af07d357/dag-map.json)
+- 2026-12-01T04:56:11Z note — coord 2 commit blocked by comment-verbosity hook counting coord 1's uncommitted lines; coord 2 waits for coord 1 commit, no hook bypass
+- 2026-12-01T04:58:35Z worker_done — coord 1, sha e9ff588, DeliveryTerm routed DL, unmapped -> DL pending; 376/376
+- 2026-12-01T04:58:36Z verify-minted — coord 1 round 1, task task_e7d745c4eada
+- 2026-12-01T04:59:01Z worker_done — coord 2, sha 567c5de, startup coverage check; 279/279
+- 2026-12-01T04:59:01Z verify-minted — coord 2 round 1, task task_3f4edbb3aa32
+- 2026-12-01T04:59:43Z verdict — coord 1 APPROVE
+- 2026-12-01T05:00:16Z verdict — coord 2 APPROVE
+- 2026-12-01T05:00:41Z worker_done — coord 3, sha 065791b, Kafka routed DL resolve + compaction per mapped topic; 501 green
+- 2026-12-01T05:00:41Z verify-minted — coord 3 round 1, task task_2efef988971d
+- 2026-12-01T05:01:14Z verdict — coord 3 APPROVE
+- 2026-12-01T05:01:37Z worker_done — coord 5, sha b4bc2a0, ADR 0019, 0009 D8 superseded line, README row
+- 2026-12-01T05:01:37Z verify-minted — coord 5 round 1, task task_c2271c8e0ea3
+- 2026-12-01T05:02:16Z verdict — coord 5 APPROVE
+- 2026-12-01T05:02:33Z worker_done — coord 4, sha 1669bb6, Http routed DL resolve; 549 green
+- 2026-12-01T05:02:33Z verify-minted — coord 4 round 1, task task_28dd9584f0c5
+- 2026-12-01T05:03:12Z verdict — coord 4 APPROVE
+- 2026-12-01T05:05:05Z worker_done — coord 9, sha dd33a9d, docs configuration/delivery/runbook; doc tests 8/8
+- 2026-12-01T05:05:05Z verify-minted — coord 9 round 1, task task_67adf8094911
+- 2026-12-01T05:05:05Z worker_done — coord 7, sha 4ad78c3, UnmappedDeadLetterStatsTests 1/1
+- 2026-12-01T05:05:05Z verify-minted — coord 7 round 1, task task_c3580590159d
+- 2026-12-01T05:06:05Z verdict — coord 9 APPROVE
+- 2026-12-01T05:07:15Z verdict — coord 7 APPROVE
+- 2026-12-01T05:11:32Z worker_done — coord 6, sha 92d6bfb, Kafka routed DL integration + E1 startup; 47/47
+- 2026-12-01T05:11:32Z verify-minted — coord 6 round 1, task task_75fd9b06dd35
+- 2026-12-01T05:13:22Z verdict — coord 6 APPROVE
+- 2026-12-01T05:22:40Z worker_done — coord 8, sha 0ae26b3, harness kafka-dlq-routes + guard cells; medians under dlq limits; +48 B/msg vs NULL-route dlq cell = x-original-route header, existing for any routed DL
+- 2026-12-01T05:22:40Z verify-minted — coord 8 round 1, task task_81c40265b336
+- 2026-12-01T05:24:58Z verdict — coord 8 APPROVE
+- 2026-12-01T05:26:39Z closeout — closeout c7559cf; all 9 coords approved, 0 rework
