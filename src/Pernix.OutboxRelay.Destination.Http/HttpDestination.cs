@@ -405,11 +405,6 @@ internal sealed class HttpDestination : IDestination
     // Failure branch only. Unreachable under the IDestination contract: Core sends only accepted rows.
     private string ContractViolation(OutgoingMessage message)
     {
-        if (plan.Endpoints.Routes is not null && message.DeadLetter is not null)
-        {
-            return $"Destinations[{plan.Name}]: dead letter on a Routes destination";
-        }
-
         var shown = message.Route is { } route ? $"'{route}'" : "(none)";
         return $"Destinations[{plan.Name}]: route {shown} from outbox '{message.Source.Outbox}' is not accepted by this destination";
     }

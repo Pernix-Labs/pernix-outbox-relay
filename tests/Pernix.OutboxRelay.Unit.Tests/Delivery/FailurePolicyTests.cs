@@ -404,6 +404,36 @@ public sealed class FailurePolicyTests
         Assert.Equal(new string('a', 62) + FailurePolicy.HoldRouteTruncated, FailurePolicy.HoldRoute(route));
     }
 
+    [Fact]
+    public void Unmapped_dead_letter_error_of_null_is_none() =>
+        Assert.Equal("dead-letter route not mapped: (none)", FailurePolicy.UnmappedDeadLetterError(null));
+
+    [Fact]
+    public void Unmapped_dead_letter_error_of_short_route_is_the_route() =>
+        Assert.Equal("dead-letter route not mapped: x", FailurePolicy.UnmappedDeadLetterError("x"));
+
+    [Fact]
+    public void Unmapped_dead_letter_error_caps_long_routes_as_held_routes()
+    {
+        var exact = new string('a', 63);
+        Assert.Equal(FailurePolicy.UnmappedDeadLetterPrefix + exact, FailurePolicy.UnmappedDeadLetterError(exact));
+
+        var longer = new string('b', 64);
+        Assert.Equal(
+            FailurePolicy.UnmappedDeadLetterPrefix + new string('b', 63) + FailurePolicy.HoldRouteTruncated,
+            FailurePolicy.UnmappedDeadLetterError(longer));
+    }
+
+    [Fact]
+    public void Unmapped_dead_letter_error_cuts_before_a_high_surrogate_at_char_63()
+    {
+        var route = new string('a', 62) + "\U0001F600" + "tail";
+
+        Assert.Equal(
+            FailurePolicy.UnmappedDeadLetterPrefix + new string('a', 62) + FailurePolicy.HoldRouteTruncated,
+            FailurePolicy.UnmappedDeadLetterError(route));
+    }
+
     [Theory]
     [InlineData(3, 4)]
     [InlineData(3, 100)]

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.Json;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
 using Pernix.OutboxRelay.Integration.Tests.Kafka;
@@ -311,6 +312,48 @@ public sealed class StartupValidationTests(PostgreSqlFixture postgres, KafkaFixt
                 && line.Contains("OutboxRelay.Outboxes: at least one outbox is required", StringComparison.Ordinal));
     }
 
+    // E1: the bootstrap JSON encoder escapes quotes, so parse each line and match the exception's failure line exactly.
+    [Fact]
+    public async Task Dead_letter_routes_missing_a_main_route_exit_with_code_1_and_log_startup_failed()
+    {
+        var outbox = RelayFactory.NewOutboxName();
+        var settings = RelayFactory.OutboxSettings(postgres.ConnectionString, kafka.BootstrapServers, (outbox, await postgres.CreateOutboxAsync()));
+        string[] topics = [KafkaFixture.NewTopic(), KafkaFixture.NewTopic(), KafkaFixture.NewTopic()];
+        foreach (var topic in topics)
+        {
+            await kafka.CreateTopicAsync(topic, 1);
+        }
+
+        settings["Destinations:0:Kafka:Topic"] = null;
+        settings["Destinations:0:Kafka:Routes:alerts"] = topics[0];
+        settings["Destinations:0:Kafka:Routes:audit"] = topics[1];
+        settings["Destinations:1:Name"] = "DeadLetters";
+        settings["Destinations:1:Transport"] = "Kafka";
+        settings["Destinations:1:Kafka:Cluster"] = "Main";
+        settings["Destinations:1:Kafka:Routes:alerts"] = topics[2];
+        settings["Outboxes:0:DeadLetter:Destination"] = "DeadLetters";
+        var expected =
+            $"- OutboxRelay.Outboxes[{outbox}].DeadLetter.Destination: destination 'DeadLetters' has no dead-letter route for 'audit' of destination 'Events'";
+
+        var original = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(TextWriter.Synchronized(output));
+        int exitCode;
+        try
+        {
+            exitCode = await RunProgramAsync(settings);
+        }
+        finally
+        {
+            Console.SetOut(original);
+        }
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(
+            StartupFailedExceptions(output.ToString()),
+            exception => exception.Split('\n').Contains(expected, StringComparer.Ordinal));
+    }
+
     [Fact]
     public async Task Valid_configuration_starts_and_is_ready()
     {
@@ -339,6 +382,33 @@ public sealed class StartupValidationTests(PostgreSqlFixture postgres, KafkaFixt
         using var response = await client.GetAsync("/readyz", Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private static IEnumerable<string> StartupFailedExceptions(string output)
+    {
+        foreach (var line in output.Split('\n'))
+        {
+            JsonDocument document;
+            try
+            {
+                document = JsonDocument.Parse(line);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            using (document)
+            {
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object
+                    && root.TryGetProperty("Message", out var message) && message.GetString() == "Relay startup failed"
+                    && root.TryGetProperty("Exception", out var exception))
+                {
+                    yield return exception.GetString()!;
+                }
+            }
+        }
     }
 
     private static void AddDeadLetterDestination(IDictionary<string, string?> settings, string topic)

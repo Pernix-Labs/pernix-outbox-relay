@@ -8,6 +8,7 @@ internal static class Workload
     public const int Keys = 100;
     public const string Outbox = "bench-outbox";
     public const string Destination = "bench";
+    public const string Route = "bench";
 
     public static readonly byte[][] KeyBytes = BuildKeys();
     public static readonly byte[] Payload = "123456"u8.ToArray();
@@ -33,10 +34,11 @@ internal static class Workload
         _ => throw new ArgumentOutOfRangeException(nameof(count), count, "header count must be 0, 1, 3 or 4"),
     };
 
-    // Route stays null: single-address destinations take NULL-route rows only.
-    public static OutboxMessage Row(long id, MessageHeaders headers) => new()
+    // Route null by default: single-address destinations take NULL-route rows only.
+    public static OutboxMessage Row(long id, MessageHeaders headers, string? route = null) => new()
     {
         Id = id,
+        Route = route,
         Position = new OutboxPosition((ulong)id, id),
         Key = KeyBytes[id % Keys],
         Payload = Payload,
@@ -46,21 +48,22 @@ internal static class Workload
         IsDue = true,
     };
 
-    public static OutgoingMessage Message(string outbox, long id, int headerCount, DeadLetterInfo? deadLetter = null) => new()
+    public static OutgoingMessage Message(string outbox, long id, int headerCount, DeadLetterInfo? deadLetter = null, string? route = null) => new()
     {
         Source = new MessageSource(outbox, id, Destination),
+        Route = route,
         Key = KeyBytes[id % Keys],
         Payload = Payload,
         Headers = Headers(headerCount),
         DeadLetter = deadLetter,
     };
 
-    public static OutgoingMessage[] Messages(long firstId, int count, int headerCount, DeadLetterInfo? deadLetter = null)
+    public static OutgoingMessage[] Messages(long firstId, int count, int headerCount, DeadLetterInfo? deadLetter = null, string? route = null)
     {
         var messages = new OutgoingMessage[count];
         for (var i = 0; i < count; i++)
         {
-            messages[i] = Message(Outbox, firstId + i, headerCount, deadLetter);
+            messages[i] = Message(Outbox, firstId + i, headerCount, deadLetter, route);
         }
 
         return messages;
@@ -101,13 +104,13 @@ internal sealed class RowBlock
 
     public int Count => Rows.Length;
 
-    public static RowBlock Create(long firstId, int count, int headerCount)
+    public static RowBlock Create(long firstId, int count, int headerCount, string? route = null)
     {
         var headers = Workload.Headers(headerCount);
         var rows = new OutboxMessage[count];
         for (var i = 0; i < count; i++)
         {
-            rows[i] = Workload.Row(firstId + i, headers);
+            rows[i] = Workload.Row(firstId + i, headers, route);
         }
 
         return new RowBlock(rows, firstId);

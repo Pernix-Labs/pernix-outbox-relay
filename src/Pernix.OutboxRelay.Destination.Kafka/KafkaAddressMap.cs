@@ -54,9 +54,9 @@ internal sealed class KafkaAddressMap
         return new KafkaAddressMap(null, frozen, frozen.Keys.ToFrozenSet(StringComparer.Ordinal), [.. distinct]);
     }
 
-    // Null: the send breaks the IDestination contract. Allocates nothing.
+    // Null: the send breaks the IDestination contract. Allocates nothing. Same rule for main and dead letter on a Routes map.
     public KafkaAddress? Resolve(OutgoingMessage message) =>
         ByRoute is null
             ? (message.DeadLetter is not null || message.Route is null ? Single : null)
-            : (message.DeadLetter is null && message.Route is { } route && ByRoute.TryGetValue(route, out var a) ? a : null);
+            : (message.Route is { } route && ByRoute.TryGetValue(route, out var a) ? a : null);
 }

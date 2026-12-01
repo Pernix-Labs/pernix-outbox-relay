@@ -534,6 +534,53 @@ public sealed class HttpDestinationSendTests
     }
 
     [Fact]
+    public async Task Routed_dead_letter_uses_the_route_endpoint_with_relay_owned_dead_letter_headers()
+    {
+        await using var destination = fixture.Create(new()
+        {
+            ["Routes:alerts:Url"] = $"{Https}/dlq/{{route}}",
+            ["Routes:alerts:Method"] = "PUT",
+            ["Routes:alerts:ContentType"] = "application/json",
+            ["Routes:alerts:Headers:x-lane"] = "{route}-dlq",
+            ["Routes:audit:Url"] = $"{Https}/audit",
+        });
+        var message = HttpDestinationFixture.Message(
+            "poison"u8.ToArray(),
+            route: "alerts",
+            deadLetter: new DeadLetterInfo("HTTP 422", 3, new DateTimeOffset(2026, 11, 26, 10, 30, 0, 125, TimeSpan.Zero)));
+
+        Assert.Same(DeliveryResult.Delivered.Instance, await destination.SendAsync(message, Ct));
+
+        var request = Assert.Single(fixture.Handlers.Single().Requests);
+        Assert.Equal($"{Https}/dlq/alerts", request.Uri);
+        Assert.Equal(HttpMethod.Put, request.Method);
+        Assert.Equal("application/json", request.ContentHeaders["Content-Type"]);
+        Assert.Equal("alerts-dlq", request.Headers["x-lane"]);
+        Assert.Equal("poison"u8.ToArray(), request.Body);
+        Assert.Equal("HTTP 422", request.Headers[DeadLetterHeaderNames.Reason]);
+        Assert.Equal("3", request.Headers[DeadLetterHeaderNames.RetryAttempts]);
+        Assert.Equal("Sink", request.Headers[DeadLetterHeaderNames.OriginalDestination]);
+        Assert.Equal("Orders", request.Headers[DeadLetterHeaderNames.OriginalOutbox]);
+        Assert.Equal("42", request.Headers[DeadLetterHeaderNames.OriginalId]);
+        Assert.Equal("2026-11-26T10:30:00.125Z", request.Headers[DeadLetterHeaderNames.FailedAt]);
+        Assert.Equal("alerts", request.Headers[DeadLetterHeaderNames.OriginalRoute]);
+    }
+
+    [Theory]
+    [InlineData(null, "route (none) from outbox 'Orders' is not accepted by this destination")]
+    [InlineData("billing", "route 'billing' from outbox 'Orders' is not accepted by this destination")]
+    public async Task Routed_dead_letter_with_unmapped_route_is_a_contract_violation(string? route, string text)
+    {
+        await using var destination = fixture.Create(new() { ["Routes:alerts:Url"] = $"{Https}/alerts" });
+        var message = HttpDestinationFixture.Message(route: route, deadLetter: new DeadLetterInfo("boom", 3, DateTimeOffset.UnixEpoch));
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => destination.SendAsync(message, Ct).AsTask());
+
+        Assert.StartsWith($"Destinations[Sink]: {text}", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Handlers.Single().Requests);
+    }
+
+    [Fact]
     public async Task Templated_url_renders_per_row_and_render_faults_name_no_value()
     {
         await using var destination = fixture.Create(HttpDestinationFixture.Url("/orders/{id}?key={key}"));

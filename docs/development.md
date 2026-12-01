@@ -110,6 +110,7 @@ dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- term
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- term --modes Strict --dests kafka
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- kafka
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- kafka-dlq
+dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- kafka-dlq-routes
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- session
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- fixed
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- idle
@@ -119,15 +120,16 @@ dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- term
 dotnet run -c Release --project benchmarks/Pernix.OutboxRelay.Benchmarks -- term --modes None --dests kafka --otel
 ```
 
-Options: `--modes None,PerKey,Strict`, `--dests null,kafka,dlq`, `--headers` (`term`, `kafka`, `kafka-dlq`, `flat --target term`: 0, 1, 3, 4; `session`: 1, 3; other verbs exit 2), `--batches`, `--n` (count per round), `--warm`, `--rounds` (default 3), `--seconds` (idle window), `--target term|session`, `--sessions`, `--profile`, `--otel`. An unknown option or an unsupported value, such as `session --headers 4`, exits 2 with usage. A failed cell prints no reported row and the run exits 1. Rows already printed stay.
+Options: `--modes None,PerKey,Strict`, `--dests null,kafka,dlq,dlq-routes`, `--headers` (`term`, `kafka`, `kafka-dlq`, `kafka-dlq-routes`, `flat --target term`: 0, 1, 3, 4; `session`: 1, 3; other verbs exit 2), `--batches`, `--n` (count per round), `--warm`, `--rounds` (default 3), `--seconds` (idle window), `--target term|session`, `--sessions`, `--profile`, `--otel`. An unknown option or an unsupported value, such as `session --headers 4`, exits 2 with usage. A failed cell prints no reported row and the run exits 1. Rows already printed stay.
 
 Defaults:
 
 | Verb | Cells | Count per round (warm-up) |
 |---|---|---|
-| `term` | modes None, PerKey, Strict × dests null, kafka, dlq; batch 500, 1 header | null/kafka 200k (50k); Strict 20k (5k); dlq 50k (10k) |
+| `term` | modes None, PerKey, Strict × dests null, kafka, dlq, dlq-routes; batch 500, 1 header. `dlq-routes`: rows with route `bench`, main destination `Routes {bench}`, Kafka dead-letter `Routes { bench: bench-dlq }` | null/kafka 200k (50k); Strict 20k (5k); dlq, dlq-routes 50k (10k) |
 | `kafka` | modes × headers 0, 1, 4; window 500, Strict 1 | 200k (50k); Strict 20k (5k) |
 | `kafka-dlq` | modes × headers 0, 1, 4; window 500, Strict 1; Kafka dead-letter sends on the mock cluster | 200k (50k); Strict 20k (5k) |
+| `kafka-dlq-routes` | the `kafka-dlq` cells on a dead-letter destination with `Routes { bench: bench-dlq }`, messages with route `bench` | 200k (50k); Strict 20k (5k) |
 | `session` | modes × batches 500, 100, 10, 1 × headers 1, 3; commit groups of `DeliveryTerm.CommitGroupMax` | batch ≥100: 100k (50k); 10: 10k (5k); 1: 5k (2k) |
 | `fixed` | per mode: read 1/10/100/500/1000, read empty, commit-remove 1/10/100, commit-fail 10, check, summary, stats, read with 0/500/5000 excluded ids | fixed call count per group |
 | `idle` | modes × null, kafka; polling interval 1 s | 30 s window after 5 s warm-up |
@@ -157,7 +159,7 @@ Defaults:
 
 ### Allocation guard
 
-`AllocationGuardTests` runs the harness in child processes and fails when a cell is above its ceiling or a heap check fails. It covers 24 cells (`term` defaults, `session` batch 500 h1, `fixed` read-empty and check, `idle`), plus `flat --target term`, `flat --target session` and `churn`.
+`AllocationGuardTests` runs the harness in child processes and fails when a cell is above its ceiling or a heap check fails. It covers 27 cells (`term` defaults, `dlq-routes` included, `session` batch 500 h1, `fixed` read-empty and check, `idle`), plus `flat --target term`, `flat --target session` and `churn`.
 
 ```sh
 dotnet test --project tests/Pernix.OutboxRelay.Unit.Tests --filter-class "Pernix.OutboxRelay.Unit.Tests.Allocation.AllocationGuardTests" --explicit only --output Detailed
@@ -167,9 +169,9 @@ dotnet test --project tests/Pernix.OutboxRelay.Unit.Tests --filter-class "Pernix
 
 - Prerequisites: Docker running or `OUTBOX_BENCH_CONNECTION` set, as for the harness. The guard builds the harness in Release itself. Run nothing else heavy.
 - Run time: about 17 minutes for the class on the recorded machine (1,002-1,028 s over 6 runs). `Idle` takes 12.5 minutes of it.
-- Ceilings: `tests/Pernix.OutboxRelay.Unit.Tests/Allocation/AllocationCeilings.cs`. Measured on Apple M5, 10 cores, 24 GB RAM, macOS 27.2 (26B123), arm64, 5 runs. The 6 `term` kafka and dlq rows are from commit `835b04a`, 2026-11-14. The other 18 rows are from commit `85e6bf6`, 2026-11-10. Machine, commits and dates sit at the head of the table, and the guard prints them once, in a `Ceilings measured on ...` line above the verdict table.
+- Ceilings: `tests/Pernix.OutboxRelay.Unit.Tests/Allocation/AllocationCeilings.cs`. Measured on Apple M5, 10 cores, 24 GB RAM, macOS 27.2 (26B123), arm64, 5 runs. The 6 `term` kafka and dlq rows are from commit `835b04a`, 2026-11-14. The 3 `term` dlq-routes rows are from commit `92d6bfb`, 2026-12-01, on Apple M6, 12 cores, 32 GB RAM, macOS 27.2.1 (26B131), arm64. The other 18 rows are from commit `85e6bf6`, 2026-11-10. Machine, commits and dates sit at the head of the table, and the guard prints them once, in a `Ceilings measured on ...` line above the verdict table.
 - When: any change to the read, send or commit path. [ADR 0005](adr/0005-allocation-conscious-hot-path.md) already requires measurement there. It is not a CI gate. It runs on a developer machine.
-- Guard figures differ from a plain harness run of the same verb. The guard runs `term` as 3 child processes, which changes which cells share a process. For example, at commit `210edc4` the `term None dlq` median is 928.3 B/dlq-msg in the guard and 911.4 in a plain `term` run. Compare guard figures only with guard figures.
+- Guard figures differ from a plain harness run of the same verb. The guard runs `term` as 5 child processes, which changes which cells share a process. For example, at commit `210edc4` the `term None dlq` median is 928.3 B/dlq-msg in the guard and 911.4 in a plain `term` run. Compare guard figures only with guard figures.
 - Cell failure: re-run the cell alone with the command the failure text prints. That plain re-run has another process shape, so compare its figure with the same narrowed command run on base, not with the ceiling. If it repeats, measure base vs branch per "Base vs branch" below.
 - Flat failure (`FlatTerm`, `FlatSession`): a single crossing means re-run that fact alone. Two crossings in a row means measure base vs branch per "Base vs branch" below.
 - Another machine: a failure is a prompt to run base vs branch, not a verdict.

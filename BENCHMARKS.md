@@ -12,7 +12,8 @@ The metric is allocated bytes, not throughput. Bytes per message repeat to the b
 |---|---|---|---|
 | `kafka` | The Kafka destination alone: send and delivery report. | B/msg | librdkafka mock cluster |
 | `kafka-dlq` | The same, with every send a dead letter. | B/dlq-msg | librdkafka mock cluster |
-| `term` | The delivery loop end to end over an in-memory outbox session, with a null, Kafka, dead-letter or Http destination. | B/msg | librdkafka mock cluster |
+| `kafka-dlq-routes` | The same, on a dead-letter destination with `Routes`: each dead letter resolves its topic by route. | B/dlq-msg | librdkafka mock cluster |
+| `term` | The delivery loop end to end over an in-memory outbox session, with a null, Kafka, dead-letter (`dlq`, routed `dlq-routes`) or Http destination. | B/msg | librdkafka mock cluster |
 | `http`, `http-dlq` | The Http destination alone against an in-process loopback endpoint (C6 `200` response), main and dead-letter sends. | B/msg, B/dlq-msg | nothing |
 | `http-stub` | The Http destination with a stub handler: relay-owned bytes plus the request objects. | B/msg | nothing |
 | `session` | The PostgreSQL outbox session: read a batch, commit it. | B/row | PostgreSQL |
@@ -48,6 +49,22 @@ Batch 500, 1 header. The null destination completes synchronously, so its row is
 | `Strict` | 192.9 | 248.3 | 992.2 |
 
 Largest spread: 10.7 B (`None` dead letter). The other cells: 7.2 B (`None` Kafka), at most 1.7 B elsewhere.
+
+### Per-route dead letter
+
+Measured separately from the rest of this page: `avataraps/spec-per-route-dead-letter` at `f45a2a4`, 2026-12-01, Apple M6, 12 cores, 32 GB RAM, macOS 27.2.1 (26B131), arm64, .NET 10.0.15, idle machine. The guard's `term` child-process arguments (`Term/2` to `Term/5`), 5 sequential runs, the three cells back to back in each run. Median, spread in brackets, B/dlq-msg.
+
+| Mode | `dlq` | `dlq-routes` | `dlq-routed` (control) | `dlq-routes` − `dlq` | `dlq-routes` − `dlq-routed` |
+|---|---:|---:|---:|---:|---:|
+| `None` | 918.9 (18.4) | 966.3 (10.2) | 965.8 (10.4) | +47.4 | +0.5 |
+| `PerKey` | 930.0 (1.1) | 977.1 (1.3) | 977.9 (1.3) | +47.1 | −0.8 |
+| `Strict` | 992.4 (0.7) | 1,040.4 (0.1) | 1,040.4 (0.1) | +48.0 | 0.0 |
+
+- `dlq`: rows with NULL route, single-address Kafka dead letter.
+- `dlq-routes`: rows with route `bench`, main `Routes {bench}`, Kafka dead letter `Routes { bench: bench-dlq }`.
+- `dlq-routed`: the `dlq-routes` rows and main destination, with the `dlq` single-address dead letter. Opt-in, not a guard cell: `term --dests dlq-routed`.
+
+Route resolution costs 0 B: `dlq-routes` matches `dlq-routed` within run-to-run noise. The +48 B over `dlq` is the `x-original-route` header, written only for a row with a route (`KafkaDeadLetterHeaders.Merge`, unchanged from `main`): the `"bench"` value `byte[]` is 32 B (24 B array header + 5 B, aligned to 8), and the header array grows from 7 to 8 `MessageHeader` slots, 16 B (two references). A single-address dead letter of routed rows pays the same 48 B.
 
 ### PostgreSQL outbox session
 

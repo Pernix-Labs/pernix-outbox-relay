@@ -81,10 +81,22 @@ internal sealed class KafkaDestination : IDestination
         }
 
         // Dead letters keep the original key, so compaction would discard all but the newest per key and refuse null keys.
-        // A Routes destination cannot be a dead-letter destination (Core startup check), so only Topic destinations apply.
-        if (deadLetterOf.Count > 0 && addresses.Single is { } single && Volatile.Read(ref single.Config) is { Compacted: true })
+        // Every mapped topic of a dead-letter destination applies.
+        if (deadLetterOf.Count > 0)
         {
-            throw TopicFailure(single.Topic, $"is compacted and cannot hold dead letters of outbox '{string.Join("', '", deadLetterOf)}'");
+            List<string>? compacted = null;
+            foreach (var address in addresses.Distinct)
+            {
+                if (Volatile.Read(ref address.Config) is { Compacted: true })
+                {
+                    (compacted ??= []).Add(TopicFailureText(address.Topic, $"is compacted and cannot hold dead letters of outbox '{string.Join("', '", deadLetterOf)}'"));
+                }
+            }
+
+            if (compacted is not null)
+            {
+                throw new DestinationValidationException(string.Join("; ", compacted));
+            }
         }
 
         // librdkafka rejects a bad property at construction and quotes its value, so only the sanitized text leaves.
@@ -467,18 +479,11 @@ internal sealed class KafkaDestination : IDestination
         }
     }
 
-    private DestinationValidationException TopicFailure(string topic, string reason) => new(TopicFailureText(topic, reason));
-
     private string TopicFailureText(string topic, string reason) => $"Destinations[{name}]: topic '{topic}' {reason}";
 
     // Failure branch only. Unreachable under the IDestination contract: Core sends only accepted rows.
     private string ContractViolation(OutgoingMessage message)
     {
-        if (addresses.ByRoute is not null && message.DeadLetter is not null)
-        {
-            return $"Destinations[{name}]: dead letter on a Routes destination";
-        }
-
         var shown = message.Route is { } route ? $"'{route}'" : "(none)";
         return $"Destinations[{name}]: route {shown} is not accepted by this destination";
     }

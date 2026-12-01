@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Pernix.OutboxRelay.Integration.Tests.Kafka;
 using Pernix.OutboxRelay.Integration.Tests.Leadership;
 using Pernix.OutboxRelay.Integration.Tests.PostgreSql;
@@ -20,6 +21,17 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
 
     private static readonly TimeSpan DeliveryTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan AbsenceWait = TimeSpan.FromSeconds(4);
+
+    private static readonly string[] DeadLetterHeaders =
+    [
+        KafkaDeadLetterHeaders.Reason,
+        KafkaDeadLetterHeaders.RetryAttempts,
+        KafkaDeadLetterHeaders.OriginalDestination,
+        KafkaDeadLetterHeaders.OriginalOutbox,
+        KafkaDeadLetterHeaders.OriginalId,
+        KafkaDeadLetterHeaders.FailedAt,
+        KafkaDeadLetterHeaders.OriginalRoute,
+    ];
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -112,6 +124,48 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
         Assert.Equal([("small", 2)], await ConsumeExactlyAsync(setup.BootstrapServers, setup.AuditTopic, 1));
     }
 
+    [Fact]
+    public async Task Routed_row_dead_letters_land_on_their_own_dead_letter_route_topics()
+    {
+        var oversize = new Dictionary<string, string> { ["max.message.bytes"] = "1024" };
+        var setup = await RoutesSetup.CreateAsync(
+            postgres, kafka, "None", partitions: 1, alertsConfigs: oversize, auditConfigs: oversize, deadLetter: true, deadLetterRoutes: true);
+        await using var relay = setup.Relay();
+        _ = relay.Services;
+
+        // Oversized for both main topics: a permanent fault, dead-lettered on the first attempt.
+        var alertsHeaders = new Dictionary<string, string> { ["trace"] = "t-a" };
+        var auditHeaders = new Dictionary<string, string> { ["trace"] = "t-b", ["tenant"] = "acme" };
+        var alertsPayload = new string('a', 2048);
+        var auditPayload = new string('b', 2048);
+        var alertsId = await setup.InsertAsync("ka", 1, Alerts, alertsPayload, alertsHeaders);
+        var auditId = await setup.InsertAsync("kb", 2, Audit, auditPayload, auditHeaders);
+        Assert.True(await LeadershipTests.EventuallyAsync(async () => await setup.CountAsync() == 0, DeliveryTimeout), "table not empty");
+
+        AssertRoutedDeadLetter(
+            setup, Assert.Single(await ConsumeRawAsync(setup.BootstrapServers, setup.AlertsDeadLetterTopic!, 1)), "ka", alertsPayload, alertsHeaders, Alerts, alertsId);
+        AssertRoutedDeadLetter(
+            setup, Assert.Single(await ConsumeRawAsync(setup.BootstrapServers, setup.AuditDeadLetterTopic!, 1)), "kb", auditPayload, auditHeaders, Audit, auditId);
+        Assert.Empty(await KafkaFixture.ConsumeAllAsync(setup.BootstrapServers, setup.AlertsTopic, 1, AbsenceWait));
+        Assert.Empty(await KafkaFixture.ConsumeAllAsync(setup.BootstrapServers, setup.AuditTopic, 1, AbsenceWait));
+    }
+
+    private static void AssertRoutedDeadLetter(
+        RoutesSetup setup, ConsumeResult<byte[], byte[]> record, string key, string payload, IReadOnlyDictionary<string, string> original, string route, long id)
+    {
+        Assert.Equal(key, Encoding.UTF8.GetString(record.Message.Key));
+        Assert.Equal(payload, Encoding.UTF8.GetString(record.Message.Value));
+
+        var headers = record.Message.Headers.ToDictionary(h => h.Key, h => Encoding.UTF8.GetString(h.GetValueBytes()));
+        Assert.Equal(original.Count + DeadLetterHeaders.Length, headers.Count);
+        Assert.All(original, h => Assert.Equal(h.Value, headers[h.Key]));
+        Assert.All(DeadLetterHeaders, name => Assert.False(string.IsNullOrWhiteSpace(headers.GetValueOrDefault(name)), $"missing {name}"));
+        Assert.Equal(route, headers[KafkaDeadLetterHeaders.OriginalRoute]);
+        Assert.Equal(RelayFactory.DestinationName, headers[KafkaDeadLetterHeaders.OriginalDestination]);
+        Assert.Equal(setup.Outbox, headers[KafkaDeadLetterHeaders.OriginalOutbox]);
+        Assert.Equal(id.ToString(CultureInfo.InvariantCulture), headers[KafkaDeadLetterHeaders.OriginalId]);
+    }
+
     private static List<RecordedSend> SendsOf(DestinationRecorder recorder, int rows)
     {
         var sends = recorder.Destinations.SelectMany(d => d.Sends).ToList();
@@ -176,7 +230,7 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
         private readonly string connectionString;
         private readonly Dictionary<string, string?> settings;
 
-        private RoutesSetup(string connectionString, string bootstrapServers, string schema, string alertsTopic, string auditTopic, string? deadLetterTopic, Dictionary<string, string?> settings)
+        private RoutesSetup(string connectionString, string bootstrapServers, string schema, string alertsTopic, string auditTopic, string? deadLetterTopic, string? alertsDeadLetterTopic, string? auditDeadLetterTopic, Dictionary<string, string?> settings)
         {
             this.connectionString = connectionString;
             this.settings = settings;
@@ -185,6 +239,8 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
             AlertsTopic = alertsTopic;
             AuditTopic = auditTopic;
             DeadLetterTopic = deadLetterTopic;
+            AlertsDeadLetterTopic = alertsDeadLetterTopic;
+            AuditDeadLetterTopic = auditDeadLetterTopic;
             Outbox = settings["Outboxes:0:Name"]!;
         }
 
@@ -198,6 +254,10 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
 
         public string? DeadLetterTopic { get; }
 
+        public string? AlertsDeadLetterTopic { get; }
+
+        public string? AuditDeadLetterTopic { get; }
+
         public string Outbox { get; }
 
         public static async Task<RoutesSetup> CreateAsync(
@@ -206,13 +266,15 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
             string orderingMode,
             int partitions,
             IReadOnlyDictionary<string, string>? alertsConfigs = null,
-            bool deadLetter = false)
+            bool deadLetter = false,
+            IReadOnlyDictionary<string, string>? auditConfigs = null,
+            bool deadLetterRoutes = false)
         {
             var schema = await postgres.CreateOutboxAsync();
             var alertsTopic = KafkaFixture.NewTopic();
             var auditTopic = KafkaFixture.NewTopic();
             await kafka.CreateTopicAsync(alertsTopic, partitions, alertsConfigs);
-            await kafka.CreateTopicAsync(auditTopic, partitions);
+            await kafka.CreateTopicAsync(auditTopic, partitions, auditConfigs);
 
             var settings = RelayFactory.OutboxSettings(postgres.ConnectionString, kafka.BootstrapServers, (RelayFactory.NewOutboxName(), schema));
             settings.Remove("Destinations:0:Kafka:Topic");
@@ -223,31 +285,53 @@ public sealed class KafkaRoutesTests(PostgreSqlFixture postgres, KafkaFixture ka
             settings["Outboxes:0:Ordering:Mode"] = orderingMode;
 
             string? deadLetterTopic = null;
+            string? alertsDeadLetterTopic = null;
+            string? auditDeadLetterTopic = null;
             if (deadLetter)
             {
-                deadLetterTopic = KafkaFixture.NewTopic();
-                await kafka.CreateTopicAsync(deadLetterTopic, 1);
                 settings["Destinations:1:Name"] = DeliverySetup.DeadLetterDestinationName;
                 settings["Destinations:1:Transport"] = "Kafka";
                 settings["Destinations:1:Kafka:Cluster"] = "Main";
-                settings["Destinations:1:Kafka:Topic"] = deadLetterTopic;
+                if (deadLetterRoutes)
+                {
+                    alertsDeadLetterTopic = KafkaFixture.NewTopic();
+                    auditDeadLetterTopic = KafkaFixture.NewTopic();
+                    await kafka.CreateTopicAsync(alertsDeadLetterTopic, 1);
+                    await kafka.CreateTopicAsync(auditDeadLetterTopic, 1);
+                    settings[$"Destinations:1:Kafka:Routes:{Alerts}"] = alertsDeadLetterTopic;
+                    settings[$"Destinations:1:Kafka:Routes:{Audit}"] = auditDeadLetterTopic;
+                }
+                else
+                {
+                    deadLetterTopic = KafkaFixture.NewTopic();
+                    await kafka.CreateTopicAsync(deadLetterTopic, 1);
+                    settings["Destinations:1:Kafka:Topic"] = deadLetterTopic;
+                }
+
                 settings["Outboxes:0:DeadLetter:Destination"] = DeliverySetup.DeadLetterDestinationName;
                 settings["Outboxes:0:Retry:MaxRetryAttempts"] = "1";
             }
 
-            return new RoutesSetup(postgres.ConnectionString, kafka.BootstrapServers, schema, alertsTopic, auditTopic, deadLetterTopic, settings);
+            return new RoutesSetup(postgres.ConnectionString, kafka.BootstrapServers, schema, alertsTopic, auditTopic, deadLetterTopic, alertsDeadLetterTopic, auditDeadLetterTopic, settings);
         }
 
         public static string RouteOf(int tag, int keys) => tag / keys % 2 == 0 ? Alerts : Audit;
 
         public RelayFactory Relay() => new RelayFactory().WithRelaySettings(settings);
 
-        public async Task<long> InsertAsync(string key, int tag, string? route, string? payload = null)
+        public async Task<long> InsertAsync(string key, int tag, string? route, string? payload = null, IReadOnlyDictionary<string, string>? headers = null)
         {
             await using var connection = await OpenAsync();
             await using var command = new NpgsqlCommand(
-                $"INSERT INTO {Table} (message_key, payload, route) VALUES (convert_to(@key, 'UTF8'), convert_to(@payload, 'UTF8'), @route) RETURNING id",
+                headers is null
+                    ? $"INSERT INTO {Table} (message_key, payload, route) VALUES (convert_to(@key, 'UTF8'), convert_to(@payload, 'UTF8'), @route) RETURNING id"
+                    : $"INSERT INTO {Table} (message_key, payload, route, headers) VALUES (convert_to(@key, 'UTF8'), convert_to(@payload, 'UTF8'), @route, @headers::jsonb) RETURNING id",
                 connection);
+            if (headers is not null)
+            {
+                command.Parameters.AddWithValue("headers", JsonSerializer.Serialize(headers));
+            }
+
             command.Parameters.AddWithValue("key", key);
             command.Parameters.AddWithValue("payload", payload ?? tag.ToString(CultureInfo.InvariantCulture));
             command.Parameters.Add(new NpgsqlParameter("route", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)route ?? DBNull.Value });

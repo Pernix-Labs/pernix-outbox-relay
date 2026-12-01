@@ -33,6 +33,8 @@ internal sealed class FailurePolicy(RetryOptions retry, bool deadLetterConfigure
     private const string NoRouteHoldError = HoldPrefix + NoRoute;
     internal const string FaultEscape = "fault: ";
 
+    internal const string UnmappedDeadLetterPrefix = "dead-letter route not mapped: ";
+
     private int Max => retry.MaxRetryAttempts;
 
     // The marker test runs only past Max, so the route-less path pays nothing.
@@ -54,6 +56,8 @@ internal sealed class FailurePolicy(RetryOptions retry, bool deadLetterConfigure
         var n = char.IsHighSurrogate(route[HoldRouteMax - 1]) ? HoldRouteMax - 1 : HoldRouteMax;
         return string.Concat(route.AsSpan(0, n), HoldRouteTruncated);
     }
+
+    internal static string UnmappedDeadLetterError(string? route) => UnmappedDeadLetterPrefix + HoldRoute(route);
 
     public Outcome.Fail Hold(OutboxMessage row, string heldRoute) => new(row.Id)
     {
