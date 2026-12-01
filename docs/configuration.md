@@ -114,7 +114,7 @@ Example, the design page § Configuration example reduced to one `Kafka` destina
 | `OutboxRelay.Outboxes[].Retry.InitialDelay` | `00:00:10` | Greater than `00:00:00`. First retry delay, first dead-letter retry delay and first pause. |
 | `OutboxRelay.Outboxes[].Retry.BackoffMultiplier` | `2.0` | At least `1.0`. Delay growth per retry and per consecutive pause. |
 | `OutboxRelay.Outboxes[].Retry.MaxDelay` | `00:05:00` | At least `Retry.InitialDelay`. Longest retry delay or pause, and the delay before a held row is checked again. |
-| `OutboxRelay.Outboxes[].DeadLetter.Destination` | none (off) | Absent or empty = dead-lettering off. Names an `OutboxRelay.Destinations[]` entry other than the outbox's own destination. |
+| `OutboxRelay.Outboxes[].DeadLetter.Destination` | none (off) | Absent or empty = dead-lettering off. Names an `OutboxRelay.Destinations[]` entry other than the outbox's own destination. It may have one address or declare `Routes`. With `Routes`, each dead letter goes to the address mapped for its original route. The outbox's destination must then declare `Routes`, and every one of its route keys must be a dead-letter route key. Extra dead-letter keys are allowed. There is no fallback for an unmapped route. See [Startup validation](#startup-validation) and [ADR 0019](adr/0019-per-route-dead-letter-destinations.md). |
 | `OutboxRelay.Outboxes[].Ordering.Mode` | required | `None`, `PerKey` or `Strict`. Must be in the provider's supported modes (`PostgreSql`: all three). See [Delivery (`PerKey` and `Strict`)](delivery.md#delivery-perkey-and-strict). |
 | `OutboxRelay.Outboxes[].Ordering.OnPermanentFailure` | `Continue` | `Continue` or `Block`. `Block` is refused with `Mode` `None`: `OutboxRelay.Outboxes[<name>].Ordering.OnPermanentFailure: Block is not allowed when Ordering.Mode is None`. See [Block](delivery.md#block). |
 | `OutboxRelay.StopBudget` | `00:00:27` | `TimeSpan` (`hh:mm:ss`), at least `00:00:04`, at most `1.00:00:00`. Env var `OutboxRelay__StopBudget`. Bounds the whole leader stop, phase deadlines derive from it, see [Graceful stop](delivery.md#graceful-stop). `HostOptions:ShutdownTimeout` must be at least `StopBudget` + 1 s. Read once at startup. Takes no child keys. |
@@ -124,6 +124,35 @@ A `Kafka` destination with `Routes` instead of `Topic`. Rows with route `alerts`
 ```json
 { "Name": "RiskEvents", "Transport": "Kafka",
   "Kafka": { "Cluster": "Main", "Routes": { "alerts": "risk.alerts", "audit": "risk.audit" } } }
+```
+
+A dead-letter destination with `Routes`. Dead letters of route `alerts` go to `risk.alerts.dlq`, of route `audit` to `risk.audit.dlq`:
+
+```json
+"Destinations": [
+  { "Name": "risk", "Transport": "Kafka",
+    "Kafka": { "Cluster": "Main", "Routes": { "alerts": "risk.alerts", "audit": "risk.audit" } } },
+  { "Name": "risk-dlq", "Transport": "Kafka",
+    "Kafka": { "Cluster": "Main", "Routes": { "alerts": "risk.alerts.dlq", "audit": "risk.audit.dlq" } } }
+],
+"Outboxes": [ { "Name": "risk", "Destination": "risk", "DeadLetter": { "Destination": "risk-dlq" } } ]
+```
+
+Outboxes with and without routes cannot share one dead-letter destination. A dead-letter destination with `Routes` is refused for an outbox whose destination has one address. Use two dead-letter destinations: the routed outbox names one with `Routes`, the single-address outbox names a separate single-address one:
+
+```json
+"Destinations": [
+  { "Name": "risk", "Transport": "Kafka",
+    "Kafka": { "Cluster": "Main", "Routes": { "alerts": "risk.alerts", "audit": "risk.audit" } } },
+  { "Name": "risk-dlq", "Transport": "Kafka",
+    "Kafka": { "Cluster": "Main", "Routes": { "alerts": "risk.alerts.dlq", "audit": "risk.audit.dlq" } } },
+  { "Name": "orders", "Transport": "Kafka", "Kafka": { "Cluster": "Main", "Topic": "orders.events" } },
+  { "Name": "orders-dlq", "Transport": "Kafka", "Kafka": { "Cluster": "Main", "Topic": "orders.events.dlq" } }
+],
+"Outboxes": [
+  { "Name": "risk", "Destination": "risk", "DeadLetter": { "Destination": "risk-dlq" } },
+  { "Name": "orders", "Destination": "orders", "DeadLetter": { "Destination": "orders-dlq" } }
+]
 ```
 
 Durations use `hh:mm:ss`. Enum values and all names are case-insensitive. Unknown settings, bare-number durations (`"Interval": "5"`) and numeric enum values (`"Mode": "1"`) are refused at startup.
@@ -152,7 +181,7 @@ A `DeadLetter.Destination` that names no `OutboxRelay.Destinations[]` entry fail
 
 ## Startup validation
 
-Before Kestrel listens and before any worker starts, the relay checks the configuration against the rules above, then checks every outbox table in its database, then checks every configured destination, then checks the bounds and routes each outbox's destinations declare. Any failure logs one `StartupFailed` entry and exits `1`. The entry lists the failures of the first stage that failed: every configuration failure, or every table and database failure, or every destination failure, or every bounds and routes failure, so a fix can surface the next group on the following start. The generic host also logs its own start-failure entry for the same exception. Expect `CrashLoopBackOff`.
+Before Kestrel listens and before any worker starts, the relay checks the configuration against the rules above, then checks every outbox table in its database, then checks every configured destination, then checks the bounds and routes each outbox's destinations declare, including whether a dead-letter destination with `Routes` covers the outbox's destination. Any failure logs one `StartupFailed` entry and exits `1`. The entry lists the failures of the first stage that failed: every configuration failure, or every table and database failure, or every destination failure, or every bounds and routes failure, so a fix can surface the next group on the following start. The generic host also logs its own start-failure entry for the same exception. Expect `CrashLoopBackOff`.
 
 Every failure of a relay setting starts with `OutboxRelay.`, the section it came from. A `HostOptions.ShutdownTimeout` failure is not a relay setting and has no prefix. A missing connection string reads `OutboxRelay.Outboxes[<outbox>].Database.Connection: connection string '<name>' is not defined or empty in OutboxRelay.ConnectionStrings`.
 
@@ -183,7 +212,7 @@ Database checks per outbox:
 Destination checks, per `OutboxRelay.Destinations[]` entry, in parallel, reported in configuration order. A `Kafka` destination runs these:
 
 - The topic's configuration is described through the cluster (`max.message.bytes`, `cleanup.policy`, cached for the process per destination and topic). A `Routes` destination describes every distinct mapped topic in one request. Failures: `OutboxRelay.Destinations[<name>]: topic '<topic>' does not exist`, `... cannot be described (<ErrorCode>)`, `... describe timed out` (15 s). When several mapped topics fail, one message names every failing topic, joined with `; `.
-- A destination named in any `OutboxRelay.Outboxes[].DeadLetter.Destination` must not be compacted: `OutboxRelay.Destinations[<name>]: topic '<topic>' is compacted and cannot hold dead letters of outbox '<outbox>'`.
+- A destination named in any `OutboxRelay.Outboxes[].DeadLetter.Destination` must not be compacted, on every mapped topic for a `Routes` destination: `OutboxRelay.Destinations[<name>]: topic '<topic>' is compacted and cannot hold dead letters of outbox '<outbox>'`. When several mapped topics are compacted, one message names each, joined with `; `.
 - One producer is built and disposed from the merged configuration, so a property librdkafka rejects fails here: `OutboxRelay.Destinations[<name>]: invalid producer configuration for cluster '<cluster>'`. The property value is not quoted. No message is sent.
 
 Destination bounds and routes, per outbox, for its destination and its `DeadLetter.Destination`. The relay creates each destination as a leader does for that outbox's `Ordering.Mode`, reads the send bound and the routes it declares, and disposes it. Nothing is sent and no connection is opened. A `null` send bound means unbounded and is accepted. Kafka declares a send bound of 30 s on `None` and none on `PerKey` and `Strict`. Http declares its `SendTimeout` in every mode. This stage refuses only a transport that declares an unusable value:
@@ -192,9 +221,15 @@ Destination bounds and routes, per outbox, for its destination and its `DeadLett
 
 Routes (`null` = one address, see [Routing](delivery.md#routing)). A `Kafka` destination declares the keys of its `Routes`, or `null` when it has `Topic`. An `Http` destination declares the keys of its `Routes`, or `null` when it has `Url`. This stage refuses:
 
-- `OutboxRelay.Outboxes[<outbox>].DeadLetter.Destination: destination '<destination>' declares Routes. A dead-letter destination has one address.`
 - `OutboxRelay.Outboxes[<outbox>]: destination '<destination>' declares an empty Routes set; Routes is null (one address) or names at least one route`
 - `OutboxRelay.Outboxes[<outbox>]: destination '<destination>' declares route key '<key>'; must match ^[a-z0-9][a-z0-9._-]{0,62}$` (`route key (null)` for a null key)
+
+These rules apply to a dead-letter destination's `Routes` too. For a dead-letter destination with `Routes`, this stage also refuses, one message per outbox:
+
+- `OutboxRelay.Outboxes[<outbox>].DeadLetter.Destination: destination '<dl>' has no dead-letter route for '<k1>', '<k2>' of destination '<main>'`, naming every route key of the outbox's destination that the dead-letter `Routes` lacks, in ordinal order.
+- `OutboxRelay.Outboxes[<outbox>].DeadLetter.Destination: destination '<dl>' declares Routes but destination '<main>' has one address; name a separate single-address dead-letter destination`
+
+A dead-letter destination shared by several outboxes is checked against each. A dead-letter destination with one address is accepted for any destination.
 
 Messages name setting paths, outbox, destination, connection and cluster names, and the configured table. They never contain connection string values, `Producer` values or secrets.
 
@@ -562,7 +597,7 @@ OutboxRelay__Destinations__1__Http__ForwardHeaders__Names__0=traceparent
 | Placeholder | Value | Bad row data |
 |---|---|---|
 | `{outbox}`, `{destination}` | Configured names. Folded in at startup. | |
-| `{route}` | The row's route. `Routes` destinations only. | |
+| `{route}` | The row's route. `Routes` destinations only, dead letters on a dead-letter destination with `Routes` included. | |
 | `{id}` | Row id digits. | |
 | `{key}` | Key as UTF-8. | Null or invalid UTF-8 key: permanent message fault. |
 | `{key:hex}`, `{key:base64url}` | Key bytes encoded. | Null key: permanent message fault. |
@@ -709,7 +744,7 @@ The request is a conformant CloudEvents HTTP binary-mode request. Structured mod
 - **`500` pauses by default, and a poison row stalls the outbox.** A row the endpoint always answers with `500` pauses the outbox again on every attempt, and no later row is delivered. Alert on a steadily rising `outbox.destination_faults`. When the endpoint's contract says `500` means a bad message, move it to `Retried` (`"Retried": ["500"]`), so the row spends retries and then dead-letters, drops or blocks.
 - **One dead host pauses all routes.** A destination fault on any route pauses the whole outbox, so a `Routes` destination whose routes point at different hosts stalls every route when one host is down. Use one destination, and one outbox, per host when the hosts fail independently.
 - **Order across timeouts.** On `PerKey` and `Strict` a request that timed out may still reach the endpoint after its resend, so the endpoint can see A, B, then the late A. HTTP has no unbounded send that would prevent it. Send an idempotency key (for example `"Idempotency-Key": "{outbox}-{id}"`) and deduplicate on it. An endpoint that needs strict order must check its own sequence in the payload. The relay provides none.
-- **Dead letters.** An `Http` destination can be a dead-letter destination when it has a single `Url`. It sends the same body with `x-dead-letter-reason`, `x-retry-attempts`, `x-original-destination`, `x-original-outbox`, `x-original-id`, `x-failed-at` and `x-original-route`, the same names and values as Kafka dead letters, replacing producer headers with those names. `Http` and `Kafka` dead-letter into each other. See [Dead letters](delivery.md#dead-letters).
+- **Dead letters.** An `Http` destination can be a dead-letter destination with a single `Url` or with `Routes`. With `Routes`, a dead letter uses the route's `Url`, `Method`, `Headers` and `ContentType`, as a main send of that route does. It sends the same body with `x-dead-letter-reason`, `x-retry-attempts`, `x-original-destination`, `x-original-outbox`, `x-original-id`, `x-failed-at` and `x-original-route`, the same names and values as Kafka dead letters, replacing producer headers with those names. `Http` and `Kafka` dead-letter into each other. See [Dead letters](delivery.md#dead-letters).
 - **Liveness.** A send counts as stuck `SendTimeout` + 10 s after it started, in every ordering mode.
 
 ### Proxy
