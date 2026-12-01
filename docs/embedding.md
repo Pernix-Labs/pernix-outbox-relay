@@ -192,6 +192,55 @@ builder.Services.AddOpenTelemetry()
 
 `AddOutboxRelayInstrumentation` adds the relay activity source or meter (`RelayDiagnostics.Name`) and nothing else. Exporters, resource and other instrumentation stay your choice. With the meter added, every relay instrument reports as in the image, see [Metrics](configuration.md#metrics). `AddOpenTelemetry()` comes from your own `OpenTelemetry.Extensions.Hosting` reference. The relay package depends only on `OpenTelemetry.Api`.
 
+### Authorized OTLP export
+
+You own your OpenTelemetry pipeline. `OutboxRelay:Telemetry:Otlp:AuthorizationTokenProvider` belongs to the image only ([OTLP export authorization](configuration.md#otlp-export-authorization)). The package neither reads nor validates it, and does not touch your exporters. To send a relay token provider's token as the `Authorization` header of your own OTLP exporter, resolve `TokenProviderSection` from DI and call `Get(name)`. The returned `ITokenProvider` is the entry's one cache, shared with any Kafka cluster or outbox that names it. `AddGoogleCredentials()` registers `GoogleCloudTelemetry` too, so Google Cloud Observability needs only the `TokenProviders` entry:
+
+```csharp
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
+using Pernix.OutboxRelay.Core.Abstractions;
+using Pernix.OutboxRelay.Core.Configuration;
+using Pernix.OutboxRelay.Credentials.Google;
+
+builder.AddOutboxRelay().AddPostgreSqlOutbox().AddKafkaDestination().AddGoogleCredentials();
+
+// Runs for the trace and the metric exporter. Get fetches nothing: the first export fetches the token.
+builder.Services.AddOptions<OtlpExporterOptions>()
+    .Configure<TokenProviderSection>((o, section) => o.HttpClientFactory = () =>
+        new HttpClient(new BearerHandler(section.Get("telemetry")))
+        {
+            // The exporter passes no deadline of its own. This bounds the token wait and the send.
+            Timeout = TimeSpan.FromMilliseconds(o.TimeoutMilliseconds),
+        });
+
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddOutboxRelayInstrumentation().AddOtlpExporter())
+    .WithMetrics(m => m.AddOutboxRelayInstrumentation().AddOtlpExporter());
+
+public sealed class BearerHandler(ITokenProvider tokens) : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+{
+    // http/protobuf calls Send. The wait ends when HttpClient.Timeout cancels ct.
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken ct)
+    {
+        var token = tokens.GetTokenAsync(ct).AsTask().WaitAsync(ct).GetAwaiter().GetResult();
+        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token.Value);
+        return base.Send(request, ct);
+    }
+
+    // grpc calls SendAsync.
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        var token = await tokens.GetTokenAsync(ct);
+        request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token.Value);
+        return await base.SendAsync(request, ct);
+    }
+}
+```
+
+A token failure throws from the handler, and the exporter counts that export as failed. Send the token only to an `https` endpoint, or `http` to a loopback host. The image enforces that rule, your host has to. The snippet builds the header string per request. The image caches it per token.
+
 ## 5. Configure
 
 All relay settings live under the `OutboxRelay` section. The section name is fixed. Connection strings are read from `OutboxRelay:ConnectionStrings`, never from the root `ConnectionStrings`, so the relay does not collide with your app's own settings.
