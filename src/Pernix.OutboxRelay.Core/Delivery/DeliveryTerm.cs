@@ -61,6 +61,7 @@ internal sealed class DeliveryTerm(
     private Func<long, bool>? isHeld;
     private TimeSpan? mainBound;
     private TimeSpan? deadLetterBound;
+    private IReadOnlySet<string>? deadLetterRoutes;
     private int inFlight;
     private int epoch;
     private DateTimeOffset? pauseEnd;
@@ -93,6 +94,7 @@ internal sealed class DeliveryTerm(
             deadLetterDestination = deadLetter?.Create();
             mainBound = destination.SendBound;
             deadLetterBound = deadLetterDestination?.SendBound;
+            deadLetterRoutes = deadLetterDestination?.Routes;
             var start = time.GetUtcNow();
             nextCheck = start + CheckInterval;
             nextRead = start;
@@ -729,6 +731,15 @@ internal sealed class DeliveryTerm(
     private void SendDeadLetter(HeldRow row, DeadLetterInfo info)
     {
         var message = row.Message!;
+
+        // Unmapped only through config drift since the startup coverage check (Req3). No send: the row stays dead-letter pending.
+        if (deadLetterRoutes is not null && !RouteAcceptance.Accepts(deadLetterRoutes, message.Route))
+        {
+            row.DeadLetter = info;
+            RetryDeadLetter(row, FailurePolicy.UnmappedDeadLetterError(message.Route));
+            return;
+        }
+
         var sentAt = time.GetUtcNow();
         row.State = RowState.DeadLettering;
         row.DeadLetter = info;

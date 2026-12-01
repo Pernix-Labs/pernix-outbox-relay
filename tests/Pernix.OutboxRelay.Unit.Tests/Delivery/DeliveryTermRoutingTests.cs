@@ -1,7 +1,9 @@
 using System.Collections.Frozen;
+using System.Diagnostics.Metrics;
 using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Core.Configuration;
 using Pernix.OutboxRelay.Core.Delivery;
+using Pernix.OutboxRelay.Core.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -14,6 +16,29 @@ public sealed partial class DeliveryTermTests
     private static readonly FrozenSet<string> AcceptedRoutes = new[] { "orders", "payments" }.ToFrozenSet(StringComparer.Ordinal);
 
     public static TheoryData<OrderingMode> Modes => new(OrderingMode.None, OrderingMode.PerKey, OrderingMode.Strict);
+
+    public static TheoryData<OrderingMode, OnPermanentFailure, string?> UnmappedDeadLetterCases
+    {
+        get
+        {
+            var data = new TheoryData<OrderingMode, OnPermanentFailure, string?>();
+            (OrderingMode, OnPermanentFailure)[] policies =
+            [
+                (OrderingMode.None, OnPermanentFailure.Continue),
+                (OrderingMode.PerKey, OnPermanentFailure.Continue),
+                (OrderingMode.Strict, OnPermanentFailure.Continue),
+                (OrderingMode.PerKey, OnPermanentFailure.Block),
+                (OrderingMode.Strict, OnPermanentFailure.Block),
+            ];
+            foreach (var (ordered, onPermanent) in policies)
+            {
+                data.Add(ordered, onPermanent, null);
+                data.Add(ordered, onPermanent, "x");
+            }
+
+            return data;
+        }
+    }
 
     public static TheoryData<OrderingMode, bool, string?, bool> AcceptanceMatrix
     {
@@ -271,6 +296,141 @@ public sealed partial class DeliveryTermTests
             o => o is Outcome.Fail { Error: { } e } && e.StartsWith(FailurePolicy.HoldPrefix, StringComparison.Ordinal));
     }
 
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task Mapped_routed_dead_letter_is_sent_once_and_removes_the_row(OrderingMode ordered)
+    {
+        using var tags = new DeadLetteredTags(outbox);
+        UseMode(ordered);
+        withDeadLetter = true;
+        options.Retry.MaxRetryAttempts = 3;
+        deadLetter.Routes = AcceptedRoutes;
+        session.Insert(PendingDeadLetter(1, 0xA, "orders"));
+
+        await StartAsync();
+
+        Assert.Equal([1L], deadLetter.Sent);
+        Assert.Equal("orders", deadLetter.Messages[0].Route);
+        Assert.Empty(destination.Sent);
+        Assert.Empty(session.TableIds);
+        Assert.Single(logger.WithEvent(118));
+        Assert.Empty(logger.WithEvent(119));
+        var keys = Assert.Single(tags.KeySets);
+        Assert.Equal(["destination", "outbox"], keys);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnmappedDeadLetterCases))]
+    public async Task Unmapped_dead_letter_is_not_sent_and_stays_dead_letter_pending(OrderingMode ordered, OnPermanentFailure onPermanent, string? route)
+    {
+        using var measurements = new MeasurementRecorder(outbox);
+        using var tags = new DeadLetteredTags(outbox);
+        UseMode(ordered, onPermanent);
+        withDeadLetter = true;
+        options.Retry.MaxRetryAttempts = 3;
+        deadLetter.Routes = AcceptedRoutes;
+        session.Insert(PendingDeadLetter(1, 0xA, route));
+
+        await StartAsync();
+
+        Assert.Empty(deadLetter.Sent);
+        Assert.Empty(destination.Sent);
+        Assert.Equal(
+            [new Outcome.Fail(1) { ReadRetryCount = 4, RetryCount = 5, Delay = TimeSpan.FromSeconds(20), Error = "boom" }],
+            session.Commits.SelectMany(c => c.Outcomes));
+
+        var row = session.Get(1)!;
+        Assert.Equal(5, row.RetryCount);
+        Assert.NotNull(row.NextAttemptAt);
+        Assert.Equal("boom", row.LastError);
+        Assert.False(row.LastError!.StartsWith(FailurePolicy.HoldPrefix, StringComparison.Ordinal));
+
+        var failed = Assert.Single(logger.WithEvent(119));
+        Assert.EndsWith(
+            $"to destination {DeadLetterName} failed at retry count 4: dead-letter route not mapped: {route ?? "(none)"}",
+            failed.Message,
+            StringComparison.Ordinal);
+        Assert.Single(logger.WithEvent(122));
+        Assert.Empty(logger.WithEvent(110));
+        Assert.Empty(logger.WithEvent(117));
+        Assert.Empty(logger.WithEvent(118));
+        Assert.Empty(logger.WithEvent(120));
+        Assert.Empty(logger.WithEvent(123));
+        Assert.Empty(logger.WithEvent(MessageHeldEvent));
+        Assert.Empty(measurements.Tagged);
+        Assert.Empty(tags.KeySets);
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task Unmapped_dead_letter_logs_119_at_each_attempt_and_records_no_metric(OrderingMode ordered)
+    {
+        using var measurements = new MeasurementRecorder(outbox);
+        UseMode(ordered);
+        withDeadLetter = true;
+        options.Retry.MaxRetryAttempts = 3;
+        deadLetter.Routes = AcceptedRoutes;
+        session.Insert(PendingDeadLetter(1, 0xA, "x"));
+
+        await StartAsync();
+        await AdvanceAsync(TimeSpan.FromSeconds(65));
+
+        var outcomes = session.Commits.SelectMany(c => c.Outcomes).ToList();
+        Assert.True(outcomes.Count >= 2, $"expected a second attempt, got {outcomes.Count} outcomes");
+        Assert.All(outcomes, o => Assert.Equal("boom", Assert.IsType<Outcome.Fail>(o).Error));
+        Assert.Equal(outcomes.Count, logger.WithEvent(119).Count());
+        Assert.All(logger.WithEvent(119), e => Assert.EndsWith(": dead-letter route not mapped: x", e.Message, StringComparison.Ordinal));
+        Assert.Equal(outcomes.Count, logger.WithEvent(122).Count());
+        Assert.Empty(deadLetter.Sent);
+        Assert.Empty(measurements.Tagged);
+        Assert.Empty(logger.WithEvent(110));
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task Unmapped_dead_letter_holds_its_scope_per_ordering_mode(OrderingMode ordered)
+    {
+        UseMode(ordered);
+        withDeadLetter = true;
+        options.Retry.MaxRetryAttempts = 3;
+        deadLetter.Routes = AcceptedRoutes;
+        session.Insert(PendingDeadLetter(1, 0xA, "x"), Keyed(2, 0xA), Keyed(3, 0xB));
+
+        await StartAsync();
+        await AdvanceAsync(TimeSpan.FromSeconds(5));
+
+        long[] expected = ordered switch
+        {
+            OrderingMode.None => [2L, 3L],
+            OrderingMode.PerKey => [3L],
+            _ => [],
+        };
+        Assert.Equal(expected, destination.Sent.Order());
+        Assert.Empty(deadLetter.Sent);
+        Assert.Contains(1L, session.TableIds);
+    }
+
+    [Theory]
+    [MemberData(nameof(Modes))]
+    public async Task Unmapped_dead_letter_caps_the_route_text_as_held_routes(OrderingMode ordered)
+    {
+        UseMode(ordered);
+        withDeadLetter = true;
+        options.Retry.MaxRetryAttempts = 3;
+        deadLetter.Routes = AcceptedRoutes;
+        var longer = new string('b', 63) + "cde";
+        session.Insert(PendingDeadLetter(1, 0xA, longer));
+
+        await StartAsync();
+
+        var failed = Assert.Single(logger.WithEvent(119)).Message;
+        Assert.EndsWith(
+            FailurePolicy.UnmappedDeadLetterPrefix + new string('b', 63) + FailurePolicy.HoldRouteTruncated,
+            failed,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(longer, failed, StringComparison.Ordinal);
+    }
+
     private void UseMode(OrderingMode ordered, OnPermanentFailure onPermanent = OnPermanentFailure.Continue)
     {
         if (ordered != OrderingMode.None)
@@ -280,4 +440,48 @@ public sealed partial class DeliveryTermTests
     }
 
     private static OutboxMessage RoutedRow(long id, byte key, string? route) => Keyed(id, key) with { Route = route };
+
+    private static OutboxMessage PendingDeadLetter(long id, byte key, string? route) =>
+        FakeOutboxSession.Row(id, retryCount: 4, lastError: "boom") with { Key = [key], Route = route };
+
+    private sealed class DeadLetteredTags : IDisposable
+    {
+        private readonly MeterListener listener = new();
+        private readonly string outbox;
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string[]> keySets = new();
+
+        public DeadLetteredTags(string outbox)
+        {
+            this.outbox = outbox;
+            listener.InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Meter == RelayDiagnostics.Meter && instrument.Name == DeliveryMetrics.DeadLetteredName)
+                {
+                    l.EnableMeasurementEvents(instrument);
+                }
+            };
+            listener.SetMeasurementEventCallback<long>(OnMeasurement);
+            listener.Start();
+        }
+
+        public IReadOnlyList<string[]> KeySets => [.. keySets];
+
+        public void Dispose() => listener.Dispose();
+
+        private void OnMeasurement(Instrument instrument, long value, ReadOnlySpan<KeyValuePair<string, object?>> tags, object? state)
+        {
+            var keys = new List<string>();
+            var match = false;
+            foreach (var tag in tags)
+            {
+                keys.Add(tag.Key);
+                match |= tag.Key == "outbox" && Equals(tag.Value, outbox);
+            }
+
+            if (match)
+            {
+                keySets.Enqueue([.. keys.Order(StringComparer.Ordinal)]);
+            }
+        }
+    }
 }
