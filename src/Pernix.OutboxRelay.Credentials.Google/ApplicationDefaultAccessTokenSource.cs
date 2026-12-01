@@ -12,6 +12,9 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     // can never outlive a token the library hands out, so it is safe for any credential whose expiry is unknown.
     internal static readonly TimeSpan FallbackLifetime = TimeSpan.FromSeconds(30);
 
+    // Best-effort email lookup bound. Below the OTLP default HttpClient.Timeout (10 s) that also bounds the token wait.
+    internal static readonly TimeSpan BestEffortEmailTimeout = TimeSpan.FromSeconds(2);
+
     private readonly string[] scopes;
     private readonly bool resolveAccountEmail;
     private readonly bool requireOAuthAccessToken;
@@ -84,13 +87,21 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     }
 
     // Best effort: the token was fetched, so a failed or timed-out email lookup yields no email and is not retried.
+    // Its own short bound settles the lookup before the caller deadline (OTLP HttpClient.Timeout), so the token is kept.
     private async ValueTask<string?> AccountEmailOrNullAsync(ICredential underlying, CancellationToken cancellationToken)
     {
-        try
+        if (!accountEmailBestEffort)
         {
             return await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception) when (accountEmailBestEffort && !cancellationToken.IsCancellationRequested)
+
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(BestEffortEmailTimeout);
+        try
+        {
+            return await AccountEmailAsync(underlying, bounded.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             accountEmailUnavailable = true;
             return null;

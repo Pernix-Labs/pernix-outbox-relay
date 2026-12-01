@@ -23,6 +23,7 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     private const string ImpersonationPath = "/v1/projects/-/serviceAccounts/target@example-project.iam.gserviceaccount.com:generateAccessToken";
     private const int ImpersonatedLifetimeSeconds = 200;
     private const string FakeAccessToken = "fake-access-token-from-metadata";
+    private const string HangingEmailPath = "/hanging-email";
     private const string FakeEmail = "relay@example-project.iam.gserviceaccount.com";
 
     private readonly List<(string Path, string Query, string? Flavor)> requests = [];
@@ -49,6 +50,9 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
             {
                 case EmailPath:
                     await context.Response.WriteAsync(FakeEmail);
+                    break;
+                case HangingEmailPath:
+                    await Task.Delay(Timeout.Infinite, context.RequestAborted).ContinueWith(_ => { }, TaskScheduler.Default);
                     break;
                 case ComputeTokenPath:
                 case OAuthTokenPath:
@@ -171,6 +175,43 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
         Assert.Null(second.AccountEmail);
         Assert.Equal("ComputeCredential", first.CredentialType);
         Assert.Single(requests, r => r.Path == "/missing");
+    }
+
+    [Fact]
+    public async Task Best_effort_hanging_email_settles_before_caller_deadline_and_is_not_retried()
+    {
+        using var source = new ApplicationDefaultAccessTokenSource(
+            null, GoogleCloudTelemetryOptions.DefaultScopes, true, true, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()),
+            new Uri(baseUrl + HangingEmailPath), accountEmailBestEffort: true);
+        using var caller = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var first = await source.GetAsync(caller.Token);
+        var elapsed = watch.Elapsed;
+        var second = await source.GetAsync(caller.Token);
+
+        Assert.False(caller.IsCancellationRequested);
+        Assert.InRange(elapsed, ApplicationDefaultAccessTokenSource.BestEffortEmailTimeout - TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(4));
+        Assert.Equal(FakeAccessToken, first.AccessToken);
+        Assert.Null(first.AccountEmail);
+        Assert.Null(second.AccountEmail);
+        lock (requests)
+        {
+            Assert.Single(requests, r => r.Path == HangingEmailPath);
+        }
+    }
+
+    [Fact]
+    public async Task Strict_hanging_email_is_bounded_only_by_the_caller()
+    {
+        using var source = new ApplicationDefaultAccessTokenSource(
+            null, [GoogleManagedKafkaOptions.DefaultScope], true, false, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()),
+            new Uri(baseUrl + HangingEmailPath));
+        using var caller = new CancellationTokenSource(ApplicationDefaultAccessTokenSource.BestEffortEmailTimeout + TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.GetAsync(caller.Token).AsTask());
+
+        Assert.True(caller.IsCancellationRequested);
     }
 
     [Fact]

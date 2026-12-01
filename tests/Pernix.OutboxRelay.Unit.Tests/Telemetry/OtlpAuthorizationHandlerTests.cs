@@ -92,6 +92,40 @@ public sealed class OtlpAuthorizationHandlerTests
     }
 
     [Theory]
+    [InlineData("http://localhost:4318", false)]
+    [InlineData("https://telemetry.googleapis.com", true)]
+    public void Factory_handler_uses_transport_for_exporter_endpoint(string endpoint, bool useProxy)
+    {
+        var factory = new OtlpAuthorizedHttpClientFactory(Header(new FixedProvider()));
+
+        using var handler = factory.Handler(new OtlpExporterOptions { Endpoint = new Uri(endpoint) });
+
+        var transport = Assert.IsType<SocketsHttpHandler>(handler.InnerHandler);
+        Assert.Equal(useProxy, transport.UseProxy);
+        Assert.False(transport.AllowAutoRedirect);
+    }
+
+    [Fact]
+    public async Task Insecure_request_after_approved_request_is_refused_by_same_handler()
+    {
+        var provider = new CountingProvider();
+        var inner = new RecordingHandler();
+        using var invoker = new HttpMessageInvoker(new OtlpAuthorizationHandler(Header(provider), inner));
+        using var approved = Request("https://telemetry.googleapis.com/v1/traces");
+        using var insecure = Request("http://example.com/v1/traces");
+
+        using var response = await invoker.SendAsync(approved, TestContext.Current.CancellationToken);
+        Assert.Equal(1, inner.Calls);
+        Assert.Equal(1, provider.Calls);
+
+        await Assert.ThrowsAsync<OtlpAuthorizationException>(() => invoker.SendAsync(insecure, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, inner.Calls);
+        Assert.Equal(1, provider.Calls);
+        Assert.False(insecure.Headers.Contains("Authorization"));
+    }
+
+    [Theory]
     [InlineData("http://example.com/v1/traces")]
     [InlineData("http://10.0.0.5:4318/v1/traces")]
     [InlineData("http://[::ffff:127.0.0.1]:4318/v1/traces")]
