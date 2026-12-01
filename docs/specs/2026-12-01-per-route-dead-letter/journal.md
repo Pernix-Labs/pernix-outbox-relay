@@ -46,3 +46,6 @@ run: run_e6f0af07d357
 - 2026-12-01T05:30:16Z note — branch review: 0 blocking; should-fix outbox-relay-host.md:87 + unit-suite flake check -> rework task_38eb98952cbe; nits 2 (ceilings vs medians, medians meet acceptance) and 3 (None x Block not a valid combination) no change
 - 2026-12-01T05:32:21Z note — review rework e1554b1 (arch doc :87); unit suite 3/3 green (2083 passed), flake not reproduced
 - 2026-12-01T05:32:47Z gate — ask on task_7f5fb94e59ca (status completed): PR #16 verdict https://github.com/Pernix-Labs/pernix-outbox-relay/pull/16
+- 2026-12-01T05:45:09Z gate — PR #16 review-comments: (1) re-measure dlq and dlq-routes on same machine, explain or remove +5%; (2) correction: CI run 46583748868 does run integration tests (relay total 2481)
+- 2026-12-01T05:53:34Z note — PR rework 647d5ff: same-machine dlq/dlq-routes/dlq-routed control; route resolution 0 B, +48 B = x-original-route header (also paid by routed rows on single-address DL); no production change, ceilings unchanged
+- 2026-12-01T05:53:34Z gate — ask on task_7f5fb94e59ca (status completed): PR #16 updated verdict
