@@ -101,14 +101,7 @@ public sealed class RelayStartupValidator(
         foreach (var outbox in validatedOutboxes.Entries)
         {
             var context = new DestinationContext(outbox.Options.Ordering?.Mode ?? default);
-            await CheckTermDestinationAsync(
-                    outbox.Options.Name!, outbox.Destination, outbox.DestinationFactory, context, deadLetter: false, boundFailures)
-                .ConfigureAwait(false);
-            if (outbox.DeadLetterDestination is { } deadLetter)
-            {
-                await CheckTermDestinationAsync(outbox.Options.Name!, deadLetter.Options, deadLetter.Factory, context, deadLetter: true, boundFailures)
-                    .ConfigureAwait(false);
-            }
+            await CheckTermDestinationsAsync(outbox, context, boundFailures).ConfigureAwait(false);
         }
 
         if (boundFailures.Count > 0)
@@ -122,37 +115,55 @@ public sealed class RelayStartupValidator(
     // Failure paths are section-relative; the prefix names the section they came from. HostOptions lines are not relay keys.
     private static string Prefixed(string failure) => RelayConfiguration.SectionName + "." + failure;
 
-    private static async Task CheckTermDestinationAsync(
-        string outbox, DestinationOptions destination, IDestinationFactory factory, DestinationContext context, bool deadLetter, List<string> failures)
+    private static async Task CheckTermDestinationsAsync(ValidatedOutbox outbox, DestinationContext context, List<string> failures)
     {
-        var instance = factory.Create(destination, context);
+        var name = outbox.Options.Name!;
+        var main = outbox.Destination;
+        var deadLetter = outbox.DeadLetterDestination;
+        var mainInstance = outbox.DestinationFactory.Create(main, context);
+        IDestination? deadLetterInstance = null;
         try
         {
-            if (instance.SendBound is { } bound && bound <= TimeSpan.Zero)
-            {
-                failures.Add($"Outboxes[{outbox}]: destination '{destination.Name}' declares SendBound {bound:c}; must be greater than zero");
-            }
+            deadLetterInstance = deadLetter?.Factory.Create(deadLetter.Options, context);
 
-            CheckRoutes(outbox, destination.Name, instance.Routes, deadLetter, failures);
+            CheckSendBound(name, main.Name, mainInstance, failures);
+            CheckRoutes(name, main.Name, mainInstance.Routes, failures);
+            if (deadLetter is not null && deadLetterInstance is not null)
+            {
+                CheckSendBound(name, deadLetter.Options.Name, deadLetterInstance, failures);
+                CheckRoutes(name, deadLetter.Options.Name, deadLetterInstance.Routes, failures);
+                CheckDeadLetterCoverage(name, main.Name, mainInstance.Routes, deadLetter.Options.Name, deadLetterInstance.Routes, failures);
+            }
         }
         finally
         {
-            await instance.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                if (deadLetterInstance is not null)
+                {
+                    await deadLetterInstance.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                await mainInstance.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void CheckSendBound(string outbox, string? destination, IDestination instance, List<string> failures)
+    {
+        if (instance.SendBound is { } bound && bound <= TimeSpan.Zero)
+        {
+            failures.Add($"Outboxes[{outbox}]: destination '{destination}' declares SendBound {bound:c}; must be greater than zero");
         }
     }
 
     // Keys come from config, never row data.
-    private static void CheckRoutes(string outbox, string? destination, IReadOnlySet<string>? routes, bool deadLetter, List<string> failures)
+    private static void CheckRoutes(string outbox, string? destination, IReadOnlySet<string>? routes, List<string> failures)
     {
         if (routes is null)
         {
-            return;
-        }
-
-        if (deadLetter)
-        {
-            failures.Add(
-                $"Outboxes[{outbox}].DeadLetter.Destination: destination '{destination}' declares Routes. A dead-letter destination has one address.");
             return;
         }
 
@@ -170,6 +181,30 @@ public sealed class RelayStartupValidator(
                 var shown = key is null ? "route key (null)" : $"route key '{key}'";
                 failures.Add($"Outboxes[{outbox}]: destination '{destination}' declares {shown}; must match {RouteKeyRule.Pattern}");
             }
+        }
+    }
+
+    // Keys come from config, never row data. Superset allowed. No fallback to a single address.
+    private static void CheckDeadLetterCoverage(
+        string outbox, string? main, IReadOnlySet<string>? mainRoutes, string? deadLetter, IReadOnlySet<string>? deadLetterRoutes, List<string> failures)
+    {
+        if (deadLetterRoutes is not { Count: > 0 })
+        {
+            return; // Null: any main is accepted. Empty: already refused by CheckRoutes.
+        }
+
+        if (mainRoutes is null)
+        {
+            failures.Add(
+                $"Outboxes[{outbox}].DeadLetter.Destination: destination '{deadLetter}' declares Routes but destination '{main}' has one address; name a separate single-address dead-letter destination");
+            return;
+        }
+
+        var missing = mainRoutes.Where(k => k is not null && !deadLetterRoutes.Contains(k)).Order(StringComparer.Ordinal).ToList();
+        if (missing.Count > 0)
+        {
+            failures.Add(
+                $"Outboxes[{outbox}].DeadLetter.Destination: destination '{deadLetter}' has no dead-letter route for '{string.Join("', '", missing)}' of destination '{main}'");
         }
     }
 

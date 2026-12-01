@@ -439,20 +439,142 @@ public sealed class RelayStartupValidatorTests
     }
 
     [Fact]
-    public async Task Routed_dead_letter_destination_is_refused_without_key_checks()
+    public async Task Routed_dead_letter_destination_covering_the_main_routes_passes_and_is_disposed_before_main()
     {
-        settings["Outboxes:1:DeadLetter:Destination"] = "orderstopic";
-        factory.Routes["OrdersTopic"] = new HashSet<string>(StringComparer.Ordinal) { "Bad Key" };
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = Keys("alerts", "billing.v2");
+        factory.Routes["DeadLetters"] = Keys("alerts", "billing.v2");
+
+        await StartingAsync();
+
+        Assert.Equal(2, validatedOutboxes.Entries.Count);
+        Assert.Equal(factory.Created.Count, factory.Disposed.Count);
+        Assert.Equal(["DeadLetters", "PaymentsTopic"], factory.Disposed.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task Dead_letter_routes_missing_main_keys_are_one_failure_listing_every_key_in_ordinal_order()
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = Keys("c", "b", "a");
+        factory.Routes["DeadLetters"] = Keys("b");
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal(
+            ["OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'DeadLetters' has no dead-letter route for 'a', 'c' of destination 'PaymentsTopic'"],
+            ex.Failures);
+        Assert.Equal(factory.Created.Count, factory.Disposed.Count);
+    }
+
+    [Fact]
+    public async Task Dead_letter_destination_shared_by_two_outboxes_is_checked_per_outbox()
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:0:DeadLetter:Destination"] = "DeadLetters";
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["OrdersTopic"] = Keys("a", "b");
+        factory.Routes["PaymentsTopic"] = Keys("b", "c");
+        factory.Routes["DeadLetters"] = Keys("b");
 
         var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
 
         Assert.Equal(
             [
-                "OutboxRelay.Outboxes[Orders]: destination 'OrdersTopic' declares route key 'Bad Key'; must match ^[a-z0-9][a-z0-9._-]{0,62}$",
-                "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'OrdersTopic' declares Routes. A dead-letter destination has one address.",
+                "OutboxRelay.Outboxes[Orders].DeadLetter.Destination: destination 'DeadLetters' has no dead-letter route for 'a' of destination 'OrdersTopic'",
+                "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'DeadLetters' has no dead-letter route for 'c' of destination 'PaymentsTopic'",
+            ],
+            ex.Failures);
+    }
+
+    [Fact]
+    public async Task Routed_dead_letter_destination_on_a_single_address_main_is_refused()
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["DeadLetters"] = Keys("alerts");
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal(
+            [
+                "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'DeadLetters' declares Routes but destination 'PaymentsTopic' has one address; name a separate single-address dead-letter destination",
             ],
             ex.Failures);
         Assert.Equal(factory.Created.Count, factory.Disposed.Count);
+    }
+
+    [Theory]
+    [InlineData(null, "a", "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'DeadLetters' declares Routes but destination 'PaymentsTopic' has one address; name a separate single-address dead-letter destination")]
+    [InlineData("a,b", "a", "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'DeadLetters' has no dead-letter route for 'b' of destination 'PaymentsTopic'")]
+    [InlineData("a", "a,b", null)]
+    [InlineData("a", null, null)]
+    public async Task Dead_letter_coverage_examples_hold(string? mainRoutes, string? deadLetterRoutes, string? expected)
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = mainRoutes is null ? null : Keys(mainRoutes.Split(','));
+        factory.Routes["DeadLetters"] = deadLetterRoutes is null ? null : Keys(deadLetterRoutes.Split(','));
+
+        if (expected is null)
+        {
+            await StartingAsync();
+            Assert.Equal(2, validatedOutboxes.Entries.Count);
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+            Assert.Equal([expected], ex.Failures);
+        }
+    }
+
+    [Fact]
+    public async Task Empty_dead_letter_routes_set_is_refused_with_the_existing_text_only()
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = Keys("alerts");
+        factory.Routes["DeadLetters"] = Keys();
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal(
+            ["OutboxRelay.Outboxes[Payments]: destination 'DeadLetters' declares an empty Routes set; Routes is null (one address) or names at least one route"],
+            ex.Failures);
+    }
+
+    [Fact]
+    public async Task Dead_letter_route_key_outside_the_pattern_is_refused_with_the_existing_text()
+    {
+        AddDeadLetterDestination();
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = Keys("alerts");
+        factory.Routes["DeadLetters"] = Keys("alerts", "Bad Key");
+
+        var ex = await Assert.ThrowsAsync<RelayStartupValidationException>(StartingAsync);
+
+        Assert.Equal(
+            ["OutboxRelay.Outboxes[Payments]: destination 'DeadLetters' declares route key 'Bad Key'; must match ^[a-z0-9][a-z0-9._-]{0,62}$"],
+            ex.Failures);
+    }
+
+    // Core sees key sets only, so two keys sharing one address are two covering keys.
+    [Fact]
+    public async Task Two_dead_letter_keys_mapped_to_one_address_pass()
+    {
+        AddDeadLetterDestination();
+        settings.Remove("Destinations:2:Kafka:Topic");
+        settings["Destinations:2:Kafka:Routes:alerts"] = "dead.letters";
+        settings["Destinations:2:Kafka:Routes:billing"] = "dead.letters";
+        settings["Outboxes:1:DeadLetter:Destination"] = "DeadLetters";
+        factory.Routes["PaymentsTopic"] = Keys("alerts", "billing");
+        factory.Routes["DeadLetters"] = Keys("alerts", "billing");
+
+        await StartingAsync();
+
+        Assert.Equal(2, validatedOutboxes.Entries.Count);
     }
 
     [Fact]
@@ -520,7 +642,7 @@ public sealed class RelayStartupValidatorTests
             [
                 "OutboxRelay.Outboxes[Orders]: destination 'OrdersTopic' declares an empty Routes set; Routes is null (one address) or names at least one route",
                 "OutboxRelay.Outboxes[Payments]: destination 'PaymentsTopic' declares route key '-bad'; must match ^[a-z0-9][a-z0-9._-]{0,62}$",
-                "OutboxRelay.Outboxes[Payments].DeadLetter.Destination: destination 'OrdersTopic' declares Routes. A dead-letter destination has one address.",
+                "OutboxRelay.Outboxes[Payments]: destination 'OrdersTopic' declares an empty Routes set; Routes is null (one address) or names at least one route",
             ],
             ex.Failures);
         Assert.Equal(factory.Created.Count, factory.Disposed.Count);
@@ -604,6 +726,16 @@ public sealed class RelayStartupValidatorTests
 
     private Task StartingAsync() =>
         new RelayStartupValidator(Configuration(), [provider], [factory], sectionValidators, validatedOutboxes, Options.Create(hostOptions)).StartingAsync(TestContext.Current.CancellationToken);
+
+    private void AddDeadLetterDestination()
+    {
+        settings["Destinations:2:Name"] = "DeadLetters";
+        settings["Destinations:2:Transport"] = "Kafka";
+        settings["Destinations:2:Kafka:Cluster"] = "Main";
+        settings["Destinations:2:Kafka:Topic"] = "dead.letters";
+    }
+
+    private static HashSet<string> Keys(params string[] keys) => new(keys, StringComparer.Ordinal);
 
     private RelayConfiguration Configuration() => new(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
 
