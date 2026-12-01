@@ -18,7 +18,7 @@ dotnet add package Pernix.OutboxRelay.Credentials.Google
 | `Pernix.OutboxRelay.Outbox.PostgreSql` | An outbox uses `Database.Provider` `PostgreSql`. |
 | `Pernix.OutboxRelay.Destination.Kafka` | A destination uses `Transport` `Kafka`. |
 | `Pernix.OutboxRelay.Destination.Http` | A destination uses `Transport` `Http`. Depends on Core only, no native assets. |
-| `Pernix.OutboxRelay.Credentials.Google` | A token provider uses `Kind` `GoogleManagedKafka` (GCP Managed Kafka over OAUTHBEARER) or `GoogleCloudSql` (Cloud SQL IAM database authentication). Depends on Core and `Google.Apis.Auth`. |
+| `Pernix.OutboxRelay.Credentials.Google` | A token provider uses `Kind` `GoogleManagedKafka` (GCP Managed Kafka over OAUTHBEARER), `GoogleCloudSql` (Cloud SQL IAM database authentication) or `GoogleCloudTelemetry` (OTLP export to Google Cloud Observability). Depends on Core and `Google.Apis.Auth`. |
 
 `Pernix.OutboxRelay.Hosting` targets `net10.0` and needs the ASP.NET Core shared framework (`Microsoft.AspNetCore.App`). It declares that framework reference itself, so a project on `Microsoft.NET.Sdk` gets it on restore. It references no outbox provider and no destination. Use the same version for every `Pernix.OutboxRelay.*` relay package. Relay packages and image share one version per `relay/vX.Y.Z` tag ([ADR 0013](adr/0013-adopt-pernix-ci-and-tag-only-versions.md)).
 
@@ -54,7 +54,7 @@ The chain exists on `IHostApplicationBuilder` and on `IServiceCollection` (`buil
 - `AddKafkaDestination()` registers the Kafka destination (`Transport` `Kafka`) and binds and validates `OutboxRelay:KafkaClusters`.
 - `AddKafkaDestination()` also binds and validates `OutboxRelay:KafkaCredentials` and each cluster's `Security` ([Kafka security](configuration.md#kafka-security)).
 - `AddHttpDestination()` registers the Http destination (`Transport` `Http`) and binds and validates `OutboxRelay:HttpCredentials`. It takes an optional `Action<HttpDestinationBuilder>` for [hooks](#http-hooks).
-- `AddGoogleCredentials()` registers the token provider kinds `GoogleManagedKafka` and `GoogleCloudSql` ([Token providers](configuration.md#token-providers)).
+- `AddGoogleCredentials()` registers the token provider kinds `GoogleManagedKafka`, `GoogleCloudSql` and `GoogleCloudTelemetry` ([Token providers](configuration.md#token-providers)).
 
 `OutboxRelay:TokenProviders` belongs to Core: `AddOutboxRelay()`, `AddPostgreSqlOutbox()`, `AddKafkaDestination()` and `AddGoogleCredentials()` each register it, once. A token provider kind that is not registered fails startup with `OutboxRelay.TokenProviders[<name>].Kind: token provider kind '<kind>' is not registered`.
 
