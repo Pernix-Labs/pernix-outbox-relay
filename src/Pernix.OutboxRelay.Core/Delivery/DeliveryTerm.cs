@@ -85,7 +85,7 @@ internal sealed class DeliveryTerm(
     public async Task<DeliveryTermResult> RunAsync(IOutboxSession session, CancellationToken stopping)
     {
         ArgumentNullException.ThrowIfNull(session);
-        using var stopRegistration = stopping.UnsafeRegister(static s => ((DeliveryTerm)s!).OnStopping(), this);
+        var stopRegistration = stopping.UnsafeRegister(static s => ((DeliveryTerm)s!).OnStopping(), this);
         try
         {
             destination = createDestination();
@@ -109,16 +109,24 @@ internal sealed class DeliveryTerm(
         }
         finally
         {
-            // Complete before the wake sources go: a late timer callback only meets the completed channel.
-            results.Writer.TryComplete();
-            termCts.Cancel();
-            wakeTimer?.Dispose();
-            lostWake.Dispose();
-
-            // A fault out of the loop skips the Lost and Finish paths, so both destinations are disposed here.
-            if (!destinationDisposed)
+            try
             {
-                await DisposeDestinationWithinAsync(LossDisposeBound).ConfigureAwait(false);
+                // Complete before the wake sources go: a late timer callback only meets the completed channel.
+                results.Writer.TryComplete();
+                termCts.Cancel();
+                wakeTimer?.Dispose();
+                lostWake.Dispose();
+
+                // A fault out of the loop skips the Lost and Finish paths, so both destinations are disposed here.
+                if (!destinationDisposed)
+                {
+                    await DisposeDestinationWithinAsync(LossDisposeBound).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                // Waits for a running OnStopping, so StampStop never meets a disposed termCts. Runs on every exit path.
+                stopRegistration.Dispose();
             }
 
             termCts.Dispose();
@@ -810,6 +818,8 @@ internal sealed class DeliveryTerm(
         }
         catch (ObjectDisposedException)
         {
+            // Defensive, unreachable after the disposal-order fix: a throw here surfaces in the Cancel() caller (ApplicationStopping) and must not break host shutdown.
+            // Any hit still fails DeliveryTermStopRegistrationTests and DeliveryTermWakeRaceTests via their first-chance hooks.
         }
     }
 

@@ -37,9 +37,9 @@ public sealed class HttpStopTests(PostgreSqlFixture postgres)
         var ids = await setup.InsertAsync([.. Enumerable.Range(1, Rows).Select(i => new HttpRow($"k{i}", i.ToString(CultureInfo.InvariantCulture)))]);
         Assert.True(await LeadershipTests.EventuallyAsync(() => endpoint.Requests.Count > 0, TimeSpan.FromSeconds(10)), "no send in flight");
 
-        var elapsed = await DeliveryStopTests.StopAsync(host);
+        var stop = await RelayStopClock.StopAsync(host);
 
-        Assert.True(elapsed < stopBudget, $"stop took {elapsed}, budget {stopBudget}");
+        Assert.True(stop.Relay < stopBudget, DeliveryStopTests.StopMessage(stop, stopBudget, TimeSpan.Zero));
         // 134 is unit-only (DeliveryTermStopBudgetTests): Http DisposeAsync is synchronous.
         Assert.True(DeliveryStopTests.Logged(setup.Logs, DeliveryStopTests.StopAbandoned), "114 not logged");
         Assert.Equal(Rows, await setup.CountAsync());

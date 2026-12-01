@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Pernix.OutboxRelay.Core.Leadership;
 using Pernix.OutboxRelay.Integration.Tests.Http;
 using Pernix.OutboxRelay.Integration.Tests.Kafka;
@@ -19,6 +18,10 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
 
     private static readonly TimeSpan TakeoverTimeout = TimeSpan.FromSeconds(60);
 
+    // Session close is abandoned at CloseDeadline = budget and the loop ends just after. The product's own host-teardown
+    // margin; it equals ShutdownTimeout minus budget, so an overrun past the host kill still fails.
+    private static readonly TimeSpan CloseAbandonTolerance = RelayStopBudget.HostTeardownMargin;
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
@@ -34,10 +37,11 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
         using var inserter = new StreamingInserter(setup, total, chunk: 100, pause: TimeSpan.FromMilliseconds(20));
         Assert.True(await inserter.DeliveryStartedAsync(DeliveryTimeout), "no delivery before stop");
 
-        var elapsed = await StopAsync(host);
+        var stop = await RelayStopClock.StopAsync(host);
         await inserter.StopAsync();
 
-        Assert.True(elapsed < ShutdownTimeout, $"stop took {elapsed}");
+        var bound = RelayStopBudget.Default.Budget;
+        Assert.True(stop.Relay < bound, StopMessage(stop, bound, TimeSpan.Zero));
         var inserted = Enumerable.Range(1, inserter.Inserted).ToHashSet();
         var remaining = await setup.TagsInTableAsync();
         var deleted = inserted.Except(remaining).ToHashSet();
@@ -68,9 +72,10 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
             await setup.InsertTagsAsync(2, 10);
             Assert.True(await LeadershipTests.EventuallyAsync(() => recorder.Destinations.Count > 0 && recorder.Destinations[^1].InFlight > 0, TimeSpan.FromSeconds(10)), "no send in flight");
 
-            var elapsed = await StopAsync(host);
+            var stop = await RelayStopClock.StopAsync(host);
 
-            Assert.True(elapsed < ShutdownTimeout, $"stop took {elapsed}");
+            var bound = RelayStopBudget.Default.Budget;
+            Assert.True(stop.Relay < bound, StopMessage(stop, bound, TimeSpan.Zero));
             Assert.Equal(10, await setup.CountAsync());
         }
         finally
@@ -103,9 +108,9 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
             await setup.InsertTagsAsync(2, 10);
             Assert.True(await LeadershipTests.EventuallyAsync(() => recorder.Destinations.Count > 0 && recorder.Destinations[^1].InFlight > 0, TimeSpan.FromSeconds(10)), "no send in flight");
 
-            var elapsed = await StopAsync(host);
+            var stop = await RelayStopClock.StopAsync(host);
 
-            Assert.True(elapsed < stopBudget, $"stop took {elapsed}, budget {stopBudget}");
+            Assert.True(stop.Relay < stopBudget, StopMessage(stop, stopBudget, TimeSpan.Zero));
             // 134 is unit-only (DeliveryTermStopBudgetTests): the real producer dispose finishes inside the final window.
             Assert.True(Logged(logs, StopAbandoned), "114 not logged");
             Assert.Equal(10, await setup.CountAsync());
@@ -126,6 +131,7 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
     [MemberData(nameof(StopBudgets))]
     public async Task Stop_with_paused_postgresql_ends_within_shutdown_timeout_logs_release_pending_and_second_relay_delivers(string budget, string shutdownTimeout)
     {
+        var stopBudget = TimeSpan.Parse(budget, System.Globalization.CultureInfo.InvariantCulture);
         var timeout = TimeSpan.Parse(shutdownTimeout, System.Globalization.CultureInfo.InvariantCulture);
 
         // Own container: pausing the shared fixture would break every other test.
@@ -148,9 +154,9 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
         await container.PauseAsync(Ct);
         try
         {
-            var elapsed = await StopAsync(host);
+            var stop = await RelayStopClock.StopAsync(host);
 
-            Assert.True(elapsed < timeout, $"stop took {elapsed}, ShutdownTimeout {timeout}");
+            Assert.True(stop.Relay < stopBudget + CloseAbandonTolerance, StopMessage(stop, stopBudget, CloseAbandonTolerance));
             // Any reason: the session's own bounded close ends before T0 + budget, so the stop-deadline reason is unit-only (OutboxWorkerTests).
             Assert.True(Logged(logs, ReleasePending), "107 not logged");
         }
@@ -217,10 +223,6 @@ public sealed class DeliveryStopTests(PostgreSqlFixture postgres, KafkaFixture k
         return host;
     }
 
-    internal static async Task<TimeSpan> StopAsync(IHost host)
-    {
-        var elapsed = Stopwatch.StartNew();
-        await host.StopAsync(CancellationToken.None);
-        return elapsed.Elapsed;
-    }
+    internal static string StopMessage(RelayStop stop, TimeSpan bound, TimeSpan tolerance) =>
+        $"relay stop T0+{stop.Relay}, host stop {stop.Host}, bound {bound}, tolerance {tolerance}";
 }

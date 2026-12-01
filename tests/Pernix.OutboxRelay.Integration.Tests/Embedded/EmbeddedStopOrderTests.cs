@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using Pernix.OutboxRelay.Core.Leadership;
 using Pernix.OutboxRelay.Destination.Http;
@@ -50,23 +49,16 @@ public sealed class EmbeddedStopOrderTests(PostgreSqlFixture postgres)
         await using var app = builder.Build();
         await app.StartAsync(Ct);
 
-        var clock = Stopwatch.StartNew();
-        var t0 = TimeSpan.MinValue;
-        app.Lifetime.ApplicationStopping.Register(() => t0 = clock.Elapsed);
         var status = app.Services.GetRequiredService<OutboxRuntimeState>().Outboxes.Single();
         Assert.True(await LeadershipTests.EventuallyAsync(() => status.IsLeader, TimeSpan.FromSeconds(10)), "no leader");
 
         await setup.InsertAsync(new HttpRow("k1", "1"));
         Assert.True(await LeadershipTests.EventuallyAsync(() => endpoint.Requests.Count > 0, TimeSpan.FromSeconds(10)), "no send in flight");
 
-        var relayStopped = TimeSpan.MinValue;
-        var loop = status.Loop!.ContinueWith(_ => relayStopped = clock.Elapsed, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-
-        await app.StopAsync(CancellationToken.None);
-        await loop.WaitAsync(TimeSpan.FromSeconds(1), Ct);
+        var stop = await RelayStopClock.StopAsync(app);
 
         Assert.True(slow.Stopped, "slow service not stopped");
-        Assert.True(relayStopped - t0 < budget, $"relay stopped at T0 + {relayStopped - t0}, budget {budget}");
+        Assert.True(stop.Relay < budget, DeliveryStopTests.StopMessage(stop, budget, TimeSpan.Zero));
         Assert.True(DeliveryStopTests.Logged(setup.Logs, DeliveryStopTests.StopAbandoned), "114 not logged");
         Assert.Equal(1, await setup.CountAsync());
     }

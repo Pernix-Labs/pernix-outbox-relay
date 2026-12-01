@@ -119,6 +119,7 @@ public sealed class StatsMetricsTests(PostgreSqlFixture postgres, KafkaFixture k
         Assert.True(await LeadershipTests.EventuallyAsync(() => status.IsLeader, LeaderTimeout), "no leader");
         Assert.True(await LeadershipTests.EventuallyAsync(() => fault.Calls >= 1, LeaderTimeout), "no hanging read");
 
+        // Host stop on purpose: the stats service is a separate hosted service, not in Loop. Slack >= 16 s past ReadBound 10 s.
         var elapsed = Stopwatch.StartNew();
         await relay.Services.GetRequiredService<IHost>().StopAsync(CancellationToken.None);
 

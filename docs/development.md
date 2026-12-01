@@ -30,6 +30,11 @@ Workflows call the reusable workflows and actions of `Pernix-Labs/pernix-ci`, pi
 | `client` | `client/vX.Y.Z` | Packages `Pernix.OutboxRelay.Client`, `Pernix.OutboxRelay.Client.PostgreSql`, `Pernix.OutboxRelay.Client.EntityFrameworkCore` |
 
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml): on every PR and push to `main`. Secret scan, gates, build, test, image build and scan, pack dry check. A PR never pushes an image or package. A push to `main` pushes image `sha-<L>`.
+  - Every PR and push to `main` runs all test projects of each release unit, including the Testcontainers integration suites. `ubuntu-latest` provides Docker.
+  - `tests/Pernix.OutboxRelay.Integration.Tests` references `Pernix.OutboxRelay.Client.PostgreSql`, so it runs in both the `relay` and the `client` unit.
+  - `Explicit` facts and env-gated tests (`OUTBOX_RELAY_BROKER_OUTAGE_TEST`, `OUTBOX_RELAY_LEADER_KILL_TEST`, see [delivery.md](delivery.md)) do not run in CI.
+  - A tag build that reuses image `sha-<L>` skips tests. They ran on the `main` push that built it.
+  - Details: pernix-ci [`dotnet-test`](https://github.com/Pernix-Labs/pernix-ci/blob/v1.0.1/actions/dotnet-test/README.md) and [`release-units`](https://github.com/Pernix-Labs/pernix-ci/blob/v1.0.1/actions/release-units/README.md).
 - [`.github/workflows/cd.yml`](../.github/workflows/cd.yml): on a release tag. `ci` (reuses or rebuilds image `sha-<L>` and runs the gates), then `release` (rescans and promotes `sha-<L>` to `X.Y.Z`), then `publish` (packs and pushes to nuget.org through Trusted Publishing, environment `release`).
 - [`.github/workflows/retention.yml`](../.github/workflows/retention.yml): daily GHCR image retention. Deletes `sha-*` and prerelease images after 14 days and keeps the 5 newest stable images. A manual run with `dry-run` lists planned deletions and deletes nothing.
 

@@ -1,0 +1,39 @@
+# Journal: 2026-11-30-ci-integration-tests
+run: run_0914bcc5ffbd
+
+- 2026-11-30T19:39:54Z run-created — run_0914bcc5ffbd
+- 2026-11-30T19:39:54Z supervised — task task_65b5db695475 dispatch ctx_af7f40a056b3
+- 2026-11-30T19:43:08Z note — A found goal premise false (CI run 46493061356 already runs all integration suites); scope ask msg_06a4b3d88e30 to foreman
+- 2026-11-30T19:43:12Z note — A found goal premise false (CI run 46493061356 already runs all integration suites); scope ask msg_06a4b3d88e30 to foreman
+- 2026-11-30T19:43:41Z scope — foreman approved narrowed scope R1-R3 (no pernix-ci/ci.yml change, no dedupe, no opt-in suites in CI)
+- 2026-11-30T19:45:01Z gate — ask gate_cc56a4932921 on task_5c02bc9a5a5b (status completed): requirements.md review
+- 2026-11-30T19:45:19Z gate — requirements.md approve
+- 2026-11-30T19:52:08Z gate — ask gate_efbd9d16cad3 on task_9011192b9a9b (status completed): design.md review
+- 2026-11-30T19:52:37Z gate — design.md request-changes (foreman: D1 refinement, D2/D3 approved)
+- 2026-11-30T19:55:21Z note — design rev1 review: C reject, stopRegistration disposal must be guaranteed on all finally paths
+- 2026-11-30T19:56:01Z gate — ask gate_5eca9e33b338 on task_fa0eca543bac (status completed): revised design.md D1 review
+- 2026-11-30T19:56:29Z gate — design.md approve conditional (foreman): keep StampStop ObjectDisposedException catch as defensive, rest as revised
+- 2026-11-30T19:57:06Z gate — design.md approved (catch-retention edit verified)
+- 2026-11-30T19:58:32Z gate — ask gate_9e82857534f0 on task_305bca7020d3 (status completed): tasks.md review
+- 2026-11-30T19:58:48Z gate — tasks.md approve
+- 2026-11-30T19:58:48Z dag-materialized — 3 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_0914bcc5ffbd/dag-map.json)
+- 2026-11-30T19:59:28Z worker_done — coord 3, sha b53d854, docs/development.md CI facts, 5 lines
+- 2026-11-30T19:59:29Z verify-minted — coord 3 round 1, task task_36ddfbd25716
+- 2026-11-30T19:59:58Z verdict — coord 3 APPROVE
+- 2026-11-30T20:30:11Z worker_done — coord 1, sha 3382185, fix+failing-first test; 100/100 load both; AllocationGuard 8/8; AC6 unmet (base 2e8f4c0 absent, #132230 not reproducible)
+- 2026-11-30T20:30:11Z verify-minted — coord 1 round 1, task task_a99bb0b8c944
+- 2026-11-30T20:30:22Z gate — ask gate_1af3ecbf708b on task_fe52c61d139a (status failed): Req1 AC6 unmet, #132230 not reproducible
+- 2026-11-30T20:30:46Z gate — Req1 AC6 met by invariance (foreman): DeliveryTermWakeRaceTests byte-identical to main, #132230 detection unchanged; base 2e8f4c0 on no branch; two reconstructions (per-wait CancelAfter token on WaitToReadAsync; pool-queued Cancel racing registration) passed 30 runs on .NET 10.0.15, not committed
+- 2026-11-30T20:57:05Z note — coord 1 verify: REJECT solely on AC6 evidence; verifier's stated remedy (recorded foreman waiver via gate_1af3ecbf708b) already in journal; all other checks passed; recorded as APPROVE
+- 2026-11-30T20:57:05Z verdict — coord 1 APPROVE
+- 2026-11-30T21:46:30Z note — coord 2 Req2 AC4: design mutation (Final/CloseDeadline) has no effect, tests end at DrainDeadline / SessionDisposeBound; C chose mutating those instead (test strategy)
+- 2026-11-30T21:55:05Z note — coord 2 evidence: base relay stop 5.93/6.67 s (8/9 s budget), PG 5.00 s, default 20.0 s; 4 classes 10/10 under load, no isolation; integration 315 pass/0 fail. AC4 mutation (Drain+Final 28/27, Close budget+2 s, PostgreSqlSessionSettings.DeadlineSeconds 15) failed every budget assert and both PG asserts; reverted, not committed. Spec mutation and O2 alone had no effect (Final caps drain; PG close bounded by DeadlineSeconds, not SessionDisposeBound)
+- 2026-11-30T21:55:05Z worker_done — coord 2, sha 365d613, RelayStopClock + relay-end asserts; AC4 via Drain/Final/Close/DeadlineSeconds mutation
+- 2026-11-30T21:55:05Z verify-minted — coord 2 round 1, task task_86428485f865
+- 2026-11-30T22:38:49Z verdict — coord 2 APPROVE
+- 2026-11-30T22:38:56Z note — all coords approved; closeout worker dispatched
+- 2026-11-30T22:39:44Z closeout — closeout docs d631971 (architecture row); no ADR; 0 stale refs
+- 2026-11-30T22:41:41Z note — closeout review: no critical/major; rework for RelayStopClock timeout diagnostics, completed-loop entry check, CloseAbandonTolerance comment; not taken: base-side 200 ms detection assumption (design-accepted), conservative T0 ordering
+- 2026-11-30T22:44:19Z note — review rework 1907893 (RelayStopClock timeout reporting, completed-loop entry check, tolerance comment); C re-reviewed diff
+- 2026-11-30T22:44:48Z gate — ask gate_db99b4ba6e23 on task_8a77569cadc5 (status completed): PR #15 verdict
+- 2026-11-30T22:55:29Z note — PR #15 CI run 46530130709 green: unit(relay) 2427 total 0 failed, unit(client) 2909 total 0 failed, wall 9m37s (baseline 10m12s)
