@@ -1,9 +1,9 @@
 ---
 status: approved
 createdAt: 2026-12-01T17:33:24Z
-updatedAt: 2026-12-01T17:34:01Z
+updatedAt: 2026-12-01T19:14:32Z
 approvedAt: 2026-12-01T17:34:01Z
-completedAt: null
+completedAt: 2026-12-01T19:14:32Z
 ---
 
 # Tasks: OTLP export authorization from named token providers (Google Cloud Telemetry API)
