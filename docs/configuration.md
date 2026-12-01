@@ -24,7 +24,7 @@ All sources are loaded once at startup. There is no reload. A config change need
 | `OTEL_RESOURCE_ATTRIBUTES` | none | Extra OTel resource attributes. Overrides `service.name` if set there. Google Cloud Observability needs `gcp.project_id=<project>` here. |
 | `KESTREL__ENDPOINTS__DIAGNOSTICS__URL` | `http://+:5612` | Diagnostics (health) listener. |
 
-Per-signal variants (`OTEL_EXPORTER_OTLP_TRACES_*`, `OTEL_EXPORTER_OTLP_METRICS_*`) work as the OpenTelemetry SDK defines them. An unreachable OTLP collector does not affect startup.
+The image's exporter (`AddOtlpExporter()`, OpenTelemetry .NET 1.20.1) reads only the generic `OTEL_EXPORTER_OTLP_*` variables above and ignores the per-signal variants (`OTEL_EXPORTER_OTLP_TRACES_*`, `OTEL_EXPORTER_OTLP_METRICS_*`). Traces and metrics share one endpoint, protocol, header set and timeout. An unreachable OTLP collector does not affect startup.
 
 ## Outbox configuration
 
@@ -574,14 +574,14 @@ The image owns this setting. A host that embeds `Pernix.OutboxRelay.Hosting` own
 
 - **One token for traces and metrics.** Both exporters use the one cache of the named entry. A Kafka cluster or outbox naming the same entry shares that cache too.
 - **Both protocols.** `grpc` and `http/protobuf` carry the header. The token is read per request, so a rotated token is used from the next request on, retries included.
-- **Static headers.** Other headers in `OTEL_EXPORTER_OTLP_HEADERS` (for example `x-goog-user-project`) are sent unchanged beside `Authorization`. `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_EXPORTER_OTLP_METRICS_HEADERS` must not set `Authorization` (any case). Startup refuses it rather than pick one.
-- **Endpoint floor.** The effective endpoint of each signal (`OTEL_EXPORTER_OTLP_{TRACES|METRICS}_ENDPOINT`, else `OTEL_EXPORTER_OTLP_ENDPOINT`, else the SDK default `http://localhost:4317` for `grpc` and `http://localhost:4318` for `http/protobuf`) must use `https`, or `http` to a loopback host: `localhost` (any case), an IPv4 address in `127.0.0.0/8`, or `::1`. The host is read as text, with no DNS lookup. An IPv4-mapped IPv6 address such as `::ffff:127.0.0.1` is not loopback. `https` verifies the server certificate and host name against the system CA store, with no off switch.
+- **Static headers.** Other headers in `OTEL_EXPORTER_OTLP_HEADERS` (for example `x-goog-user-project`) are sent unchanged beside `Authorization`. `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_EXPORTER_OTLP_METRICS_HEADERS` must not set `Authorization` (any case). Startup refuses it rather than pick one. The exporter ignores the two per-signal header variables, but startup still checks them.
+- **Endpoint floor.** The effective endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`, else the SDK default for `OTEL_EXPORTER_OTLP_PROTOCOL`: `http://localhost:4317` for `grpc` and `http://localhost:4318` for `http/protobuf`) must use `https`, or `http` to a loopback host: `localhost` (any case), an IPv4 address in `127.0.0.0/8`, or `::1`. The host is read as text, with no DNS lookup. An IPv4-mapped IPv6 address such as `::ffff:127.0.0.1` is not loopback. `https` verifies the server certificate and host name against the system CA store, with no off switch.
 
 **Failure isolation.** A token failure fails telemetry export only:
 
 - Startup never waits for a telemetry token, and a failing token fails neither startup, `/readyz` nor `/livez`. Delivery is not affected.
 - A failed or slow fetch fails that export request. No request goes out without `Authorization`. The SDK drops or retries the batch by its own policy.
-- The wait is bounded by the exporter timeout, `OTEL_EXPORTER_OTLP_TIMEOUT` (or the per-signal variant, default 10 s). A fetch still running at the bound continues in the cache, and a later export uses it.
+- The wait is bounded by the exporter timeout, `OTEL_EXPORTER_OTLP_TIMEOUT` (default 10 s). A fetch still running at the bound continues in the cache, and a later export uses it.
 - The relay logs event 10 once when failures start and event 11 once when an export authorizes again. No restart is needed.
 
 | Event | Name | Level | When |
