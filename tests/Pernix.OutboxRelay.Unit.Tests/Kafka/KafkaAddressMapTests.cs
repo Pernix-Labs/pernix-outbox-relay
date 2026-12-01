@@ -127,10 +127,21 @@ public sealed class KafkaAddressMapTests
         Assert.Null(map.Resolve(MainSend(null)));
     }
 
+    [Fact]
+    public void Routes_map_dead_letter_resolves_its_mapped_address()
+    {
+        var map = Routed(("alerts", "risk.alerts"), ("audit", "risk.audit"));
+
+        Assert.NotNull(map.ByRoute);
+        Assert.Same(map.ByRoute["alerts"], map.Resolve(Dead("alerts")));
+        Assert.Same(map.ByRoute["audit"], map.Resolve(Dead("audit")));
+    }
+
     [Theory]
     [InlineData(null)]
-    [InlineData("alerts")]
-    public void Routes_map_dead_letter_resolves_null(string? route)
+    [InlineData("orders")]
+    [InlineData("Alerts")]
+    public void Routes_map_dead_letter_unmapped_or_without_route_resolves_null(string? route)
     {
         var map = Routed(("alerts", "risk.alerts"));
 
@@ -150,7 +161,7 @@ public sealed class KafkaAddressMapTests
     {
         var map = Routed(("alerts", "risk.alerts"), ("audit", "risk.audit"));
 
-        Assert.Equal(0, ResolveBytes(map, [MainSend("alerts"), MainSend("audit"), MainSend("orders"), MainSend(null), Dead("alerts")]));
+        Assert.Equal(0, ResolveBytes(map, [MainSend("alerts"), MainSend("audit"), MainSend("orders"), MainSend(null), Dead("alerts"), Dead("audit"), Dead("orders"), Dead(null)]));
     }
 
     private static long ResolveBytes(KafkaAddressMap map, OutgoingMessage[] messages)

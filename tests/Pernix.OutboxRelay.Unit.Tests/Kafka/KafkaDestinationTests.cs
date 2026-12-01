@@ -640,16 +640,108 @@ public sealed class KafkaDestinationTests
     }
 
     [Fact]
-    public async Task Dead_letter_on_routes_destination_faults_without_produce()
+    public async Task Dead_letter_on_routes_destination_goes_to_its_mapped_topic_with_dead_letter_headers()
+    {
+        harness.UseRoutes(("alerts", "risk.alerts"), ("audit", "risk.audit"));
+        await using var destination = harness.Create();
+        var message = Routed("audit") with { DeadLetter = new DeadLetterInfo("InvalidRecord: bad", 3, DateTimeOffset.UnixEpoch) };
+
+        var send = destination.SendAsync(message, CancellationToken.None);
+        var produced = Assert.Single(Assert.Single(harness.Producers).Sends);
+        produced.Persist();
+
+        Assert.IsType<DeliveryResult.Delivered>(await send);
+        Assert.Equal("risk.audit", produced.Topic);
+        Assert.Same(harness.Factory.AddressesOf(KafkaHarness.Destination).ByRoute!["audit"].TopicPartition, produced.TopicPartition);
+        var headers = produced.Message.Headers.ToDictionary(h => h.Key, h => Encoding.UTF8.GetString(h.GetValueBytes()));
+        Assert.Equal("audit", headers[KafkaDeadLetterHeaders.OriginalRoute]);
+        Assert.Equal("InvalidRecord: bad", headers[KafkaDeadLetterHeaders.Reason]);
+        Assert.Equal("3", headers[KafkaDeadLetterHeaders.RetryAttempts]);
+        Assert.Equal("1", headers[KafkaDeadLetterHeaders.OriginalId]);
+    }
+
+    [Theory]
+    [InlineData(null, "route (none) is not accepted by this destination")]
+    [InlineData("billing", "route 'billing' is not accepted by this destination")]
+    public async Task Unmapped_dead_letter_on_routes_destination_faults_without_produce(string? route, string expected)
     {
         harness.UseRoutes(("alerts", "risk.alerts"));
         await using var destination = harness.Create();
-        var message = Routed("alerts") with { DeadLetter = new DeadLetterInfo("reason", 1, DateTimeOffset.UnixEpoch) };
+        var message = Routed(route) with { DeadLetter = new DeadLetterInfo("reason", 1, DateTimeOffset.UnixEpoch) };
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(() => destination.SendAsync(message, CancellationToken.None).AsTask());
 
-        Assert.StartsWith("Destinations[OrdersTopic]: dead letter on a Routes destination", ex.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"Destinations[OrdersTopic]: {expected}", ex.Message, StringComparison.Ordinal);
         Assert.Empty(harness.Producers);
+    }
+
+    [Fact]
+    public async Task Dead_letter_size_limit_is_the_resolved_topics_limit()
+    {
+        harness.UseRoutes(("alerts", "risk.alerts"), ("audit", "risk.audit"));
+        await using var destination = harness.Create(topicConfigs: new Dictionary<string, TopicConfig>
+        {
+            ["risk.alerts"] = new(1_000_000, Compacted: false),
+            ["risk.audit"] = new(1024, Compacted: false),
+        });
+        var deadLetter = new DeadLetterInfo("reason", 1, DateTimeOffset.UnixEpoch);
+
+        var fits = destination.SendAsync(Routed("alerts", new byte[2048]) with { DeadLetter = deadLetter }, CancellationToken.None);
+        var refused = await destination.SendAsync(Routed("audit", new byte[2048]) with { DeadLetter = deadLetter }, CancellationToken.None);
+
+        Assert.EndsWith("exceeds limit 1024", Assert.IsType<DeliveryResult.MessageFault>(refused).Error, StringComparison.Ordinal);
+        var produced = Assert.Single(Assert.Single(harness.Producers).Sends);
+        Assert.Equal("risk.alerts", produced.Topic);
+        produced.Persist();
+        Assert.IsType<DeliveryResult.Delivered>(await fits);
+    }
+
+    [Fact]
+    public async Task Compacted_mapped_topic_of_dead_letter_routes_destination_fails_validation()
+    {
+        harness.Set("Outboxes:0:Name", "Orders");
+        harness.Set("Outboxes:0:DeadLetter:Destination", KafkaHarness.Destination);
+        harness.UseRoutes(("alerts", "risk.alerts"), ("audit", "risk.audit"));
+        await using var destination = harness.Create(
+            context: DestinationContext.Probe,
+            topicConfigs: new Dictionary<string, TopicConfig>
+            {
+                ["risk.alerts"] = new(1_000_000, Compacted: false),
+                ["risk.audit"] = new(1_000_000, Compacted: true),
+            });
+
+        var ex = await Assert.ThrowsAsync<DestinationValidationException>(() => destination.ValidateAsync(CancellationToken.None));
+
+        Assert.Equal("Destinations[OrdersTopic]: topic 'risk.audit' is compacted and cannot hold dead letters of outbox 'Orders'", ex.Message);
+        Assert.Empty(harness.Producers);
+    }
+
+    [Fact]
+    public async Task Two_compacted_mapped_topics_of_dead_letter_routes_destination_are_joined_in_one_failure()
+    {
+        harness.Set("Outboxes:0:Name", "Orders");
+        harness.Set("Outboxes:0:DeadLetter:Destination", KafkaHarness.Destination);
+        harness.UseRoutes(("alerts", "risk.alerts"), ("audit", "risk.audit"), ("billing", "risk.alerts"));
+        await using var destination = harness.Create(new TopicConfig(1_000_000, Compacted: true), DestinationContext.Probe);
+
+        var ex = await Assert.ThrowsAsync<DestinationValidationException>(() => destination.ValidateAsync(CancellationToken.None));
+
+        Assert.Equal(
+            "Destinations[OrdersTopic]: topic 'risk.alerts' is compacted and cannot hold dead letters of outbox 'Orders'; "
+            + "Destinations[OrdersTopic]: topic 'risk.audit' is compacted and cannot hold dead letters of outbox 'Orders'",
+            ex.Message);
+        Assert.Empty(harness.Producers);
+    }
+
+    [Fact]
+    public async Task Compacted_mapped_topic_of_routes_destination_not_named_as_dead_letter_passes_validation()
+    {
+        harness.Set("Outboxes:0:Name", "Orders");
+        harness.Set("Outboxes:0:DeadLetter:Destination", "");
+        harness.UseRoutes(("alerts", "risk.alerts"), ("audit", "risk.audit"));
+        await using var destination = harness.Create(new TopicConfig(1_000_000, Compacted: true), DestinationContext.Probe);
+
+        await destination.ValidateAsync(CancellationToken.None);
     }
 
     [Fact]
