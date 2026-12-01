@@ -1,6 +1,8 @@
+using Pernix.OutboxRelay.Core.Abstractions;
 using Pernix.OutboxRelay.Host.Configuration;
 using Pernix.OutboxRelay.Hosting;
 using Pernix.OutboxRelay.Hosting.Health;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -12,6 +14,8 @@ public static class TelemetryRegistration
     // Traces and metrics only. No UseOtlpExporter() or WithLogging: logs must not go to OTLP.
     public static WebApplicationBuilder AddRelayTelemetry(this WebApplicationBuilder builder, RelayIdentity id)
     {
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IRelaySectionValidator, OtlpAuthorizationValidator>());
+
         builder.Services.AddOpenTelemetry()
             // Env detector after AddService so OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES win.
             .ConfigureResource(r => r
