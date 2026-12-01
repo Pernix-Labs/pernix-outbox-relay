@@ -14,7 +14,12 @@ public static class TelemetryRegistration
     // Traces and metrics only. No UseOtlpExporter() or WithLogging: logs must not go to OTLP.
     public static WebApplicationBuilder AddRelayTelemetry(this WebApplicationBuilder builder, RelayIdentity id)
     {
+        var tokenProvider = builder.Configuration[OtlpAuthorizationValidator.ReferenceKey];
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IRelaySectionValidator, OtlpAuthorizationValidator>());
+        if (!string.IsNullOrWhiteSpace(tokenProvider))
+        {
+            builder.Services.AddOtlpAuthorization(tokenProvider.Trim());
+        }
 
         builder.Services.AddOpenTelemetry()
             // Env detector after AddService so OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES win.
