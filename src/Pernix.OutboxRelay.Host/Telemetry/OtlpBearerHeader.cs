@@ -12,6 +12,8 @@ internal sealed class OtlpBearerHeader(string name, Func<ITokenProvider> resolve
     private Entry? current;
     private int failing;
 
+    public string Name => name;
+
     public ValueTask<string> GetAsync(CancellationToken ct)
     {
         ValueTask<AccessToken> pending;
@@ -69,6 +71,8 @@ internal sealed class OtlpBearerHeader(string name, Func<ITokenProvider> resolve
         return entry.Header;
     }
 
+    // HttpClient links Timeout, CancelPendingRequests (exporter shutdown) and the caller into one token, so the cause is
+    // unknown here: a shutdown-cancelled final flush waiting on a token also logs event 10 "timeout".
     private OtlpAuthorizationException Fail(Exception ex, CancellationToken ct)
     {
         var reason = ct.IsCancellationRequested ? "timeout" : TokenFailure.Describe(ex);

@@ -15,6 +15,7 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     private readonly string[] scopes;
     private readonly bool resolveAccountEmail;
     private readonly bool requireOAuthAccessToken;
+    private readonly bool accountEmailBestEffort;
     private readonly TimeProvider time;
     private readonly ILogger logger;
     private readonly Func<CancellationToken, Task<GoogleCredential>> credentialFactory;
@@ -22,12 +23,19 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
     private readonly HttpClient metadata;
     private GoogleCredential? credential;
     private string? computeEmail;
+    private bool accountEmailUnavailable;
     private int expiryFallbackLogged;
 
     public ApplicationDefaultAccessTokenSource(
-        IReadOnlyList<string>? scopes, IReadOnlyList<string> defaultScopes, bool resolveAccountEmail, bool requireOAuthAccessToken, TimeProvider time, ILogger logger)
+        IReadOnlyList<string>? scopes,
+        IReadOnlyList<string> defaultScopes,
+        bool resolveAccountEmail,
+        bool requireOAuthAccessToken,
+        TimeProvider time,
+        ILogger logger,
+        bool accountEmailBestEffort = false)
         : this(scopes, defaultScopes, resolveAccountEmail, requireOAuthAccessToken, time, logger, GoogleCredential.GetApplicationDefaultAsync,
-            MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")))
+            MetadataEmailUrl(Environment.GetEnvironmentVariable("GCE_METADATA_HOST")), accountEmailBestEffort)
     {
     }
 
@@ -43,7 +51,8 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
         TimeProvider time,
         ILogger logger,
         Func<CancellationToken, Task<GoogleCredential>> credentialFactory,
-        Uri metadataEmailUrl)
+        Uri metadataEmailUrl,
+        bool accountEmailBestEffort = false)
     {
         ArgumentNullException.ThrowIfNull(defaultScopes);
         if (defaultScopes.Count == 0)
@@ -54,6 +63,7 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
         this.scopes = scopes is { Count: > 0 } ? [.. scopes] : [.. defaultScopes];
         this.resolveAccountEmail = resolveAccountEmail;
         this.requireOAuthAccessToken = requireOAuthAccessToken;
+        this.accountEmailBestEffort = accountEmailBestEffort;
         this.time = time ?? throw new ArgumentNullException(nameof(time));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         this.credentialFactory = credentialFactory ?? throw new ArgumentNullException(nameof(credentialFactory));
@@ -69,8 +79,22 @@ internal sealed class ApplicationDefaultAccessTokenSource : IGoogleAccessTokenSo
 
         var accessToken = await ((ITokenAccess)credential).GetAccessTokenForRequestAsync(null, cancellationToken).ConfigureAwait(false);
         var expiresAt = ExpiryOf(underlying, accessToken) ?? JwtExpiryOf(accessToken) ?? FallbackExpiry(credentialType);
-        var email = resolveAccountEmail ? await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false) : null;
+        var email = resolveAccountEmail && !accountEmailUnavailable ? await AccountEmailOrNullAsync(underlying, cancellationToken).ConfigureAwait(false) : null;
         return new GoogleAccessToken(accessToken, expiresAt, email, credentialType);
+    }
+
+    // Best effort: the token was fetched, so a failed or timed-out email lookup yields no email and is not retried.
+    private async ValueTask<string?> AccountEmailOrNullAsync(ICredential underlying, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await AccountEmailAsync(underlying, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (accountEmailBestEffort && !cancellationToken.IsCancellationRequested)
+        {
+            accountEmailUnavailable = true;
+            return null;
+        }
     }
 
     public void Dispose() => metadata.Dispose();

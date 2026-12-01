@@ -10,9 +10,17 @@ internal sealed class OtlpAuthorizedHttpClientFactory(OtlpBearerHeader header)
     public HttpClient Create(OtlpExporterOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return new HttpClient(new OtlpAuthorizationHandler(header, new SocketsHttpHandler { AllowAutoRedirect = false }))
+        return new HttpClient(new OtlpAuthorizationHandler(header, Transport(options.Endpoint)))
         {
             Timeout = TimeSpan.FromMilliseconds(options.TimeoutMilliseconds),
         };
+    }
+
+    // The environment proxy (HTTP_PROXY) does not bypass loopback, so an http endpoint (loopback by validation) never
+    // uses a proxy: the bearer would reach it in cleartext. An https endpoint keeps the default proxy behaviour.
+    internal static SocketsHttpHandler Transport(Uri endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        return new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = endpoint.Scheme != Uri.UriSchemeHttp };
     }
 }

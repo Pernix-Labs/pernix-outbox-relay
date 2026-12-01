@@ -79,11 +79,121 @@ public sealed class OtlpAuthorizationHandlerTests
         Assert.Equal(TimeSpan.FromMilliseconds(1234), client.Timeout);
     }
 
+    [Theory]
+    [InlineData("http://localhost:4318", false)]
+    [InlineData("http://127.0.0.1:4317", false)]
+    [InlineData("https://telemetry.googleapis.com", true)]
+    public void Transport_skips_proxy_for_http_endpoint_and_never_redirects(string endpoint, bool useProxy)
+    {
+        using var transport = OtlpAuthorizedHttpClientFactory.Transport(new Uri(endpoint));
+
+        Assert.Equal(useProxy, transport.UseProxy);
+        Assert.False(transport.AllowAutoRedirect);
+    }
+
+    [Theory]
+    [InlineData("http://example.com/v1/traces")]
+    [InlineData("http://10.0.0.5:4318/v1/traces")]
+    [InlineData("http://[::ffff:127.0.0.1]:4318/v1/traces")]
+    [InlineData("ftp://localhost/v1/traces")]
+    public async Task Insecure_request_uri_is_refused_without_header_token_or_inner(string uri)
+    {
+        var provider = new CountingProvider();
+        var inner = new RecordingHandler();
+        using var invoker = new HttpMessageInvoker(new OtlpAuthorizationHandler(Header(provider), inner));
+        using var syncRequest = Request(uri);
+        using var asyncRequest = Request(uri);
+
+        var sync = Assert.Throws<OtlpAuthorizationException>(() => invoker.Send(syncRequest, CancellationToken.None));
+        var async = await Assert.ThrowsAsync<OtlpAuthorizationException>(() => invoker.SendAsync(asyncRequest, TestContext.Current.CancellationToken));
+
+        Assert.Equal("token provider 'telemetry' failed (endpoint is not https or loopback)", sync.Message);
+        Assert.Equal(sync.Message, async.Message);
+        Assert.Equal(0, inner.Calls);
+        Assert.Equal(0, provider.Calls);
+        Assert.False(syncRequest.Headers.Contains("Authorization"));
+        Assert.False(asyncRequest.Headers.Contains("Authorization"));
+    }
+
+    [Theory]
+    [InlineData("https://telemetry.googleapis.com/v1/traces")]
+    [InlineData("http://localhost:4318/v1/traces")]
+    [InlineData("http://127.0.0.1:4317/")]
+    [InlineData("http://[::1]:4318/v1/metrics")]
+    public void Allowed_request_uri_check_does_not_allocate(string value)
+    {
+        using var handler = new OtlpAuthorizationHandler(Header(new FixedProvider()), new RecordingHandler());
+        using var request = Request(value);
+        Assert.True(OtlpAuthorizationHandler.IsSecure(request.RequestUri));
+        handler.EnsureSecure(request);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            handler.EnsureSecure(request);
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public async Task Sync_cancelled_wait_leaves_no_unobserved_header_fault()
+    {
+        var unobserved = 0;
+        EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
+        {
+            if (e.Exception.InnerExceptions.Any(x => x is OtlpAuthorizationException { TokenProvider: UnobservedProbe }))
+            {
+                Interlocked.Increment(ref unobserved);
+            }
+        };
+
+        TaskScheduler.UnobservedTaskException += handler;
+        try
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                SendAndCancel();
+            }
+
+            for (var i = 0; i < 3; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            await Task.Yield();
+            Assert.Equal(0, Volatile.Read(ref unobserved));
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= handler;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void SendAndCancel()
+    {
+        var header = new OtlpBearerHeader(UnobservedProbe, () => new FaultOnCancelProvider(), new TelemetryCapturingLogger());
+        using var invoker = new HttpMessageInvoker(new OtlpAuthorizationHandler(header, new RecordingHandler()));
+        using var cts = new CancellationTokenSource();
+        using var request = Request();
+        var send = new Thread(() => Record.Exception(() => invoker.Send(request, cts.Token))) { IsBackground = true };
+        send.Start();
+        Thread.Sleep(1);
+        cts.Cancel();
+        Assert.True(send.Join(TimeSpan.FromSeconds(5)));
+    }
+
+    private const string UnobservedProbe = "unobserved-probe";
+
     private static OtlpBearerHeader Header(ITokenProvider provider) => new("telemetry", () => provider, new TelemetryCapturingLogger());
 
-    private static HttpRequestMessage Request()
+    private static HttpRequestMessage Request(string uri = "http://127.0.0.1:4318/v1/traces")
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:4318/v1/traces");
+        var request = new HttpRequestMessage(HttpMethod.Post, uri);
         request.Headers.TryAddWithoutValidation("x-test", "kept");
         return request;
     }
@@ -127,6 +237,27 @@ public sealed class OtlpAuthorizationHandlerTests
         public TaskCompletionSource<AccessToken> Source { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken) => new(Source.Task.WaitAsync(cancellationToken));
+    }
+
+    private sealed class CountingProvider : ITokenProvider
+    {
+        public int Calls { get; private set; }
+
+        public ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+            return new(new AccessToken(Value, DateTimeOffset.UtcNow.AddHours(1), null));
+        }
+    }
+
+    private sealed class FaultOnCancelProvider : ITokenProvider
+    {
+        public ValueTask<AccessToken> GetTokenAsync(CancellationToken cancellationToken)
+        {
+            var source = new TaskCompletionSource<AccessToken>();
+            cancellationToken.Register(() => source.TrySetException(new InvalidOperationException("fetch failed")));
+            return new(source.Task);
+        }
     }
 
     private sealed class FailingProvider : ITokenProvider

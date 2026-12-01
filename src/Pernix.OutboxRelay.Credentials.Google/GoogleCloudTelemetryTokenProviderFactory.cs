@@ -41,7 +41,8 @@ public sealed class GoogleCloudTelemetryTokenProviderFactory : ITokenProviderFac
 
         // No Google doc confirms that telemetry.googleapis.com accepts self-signed JWTs, so key-file ADC exchanges its key for an OAuth access token.
         var source = new ApplicationDefaultAccessTokenSource(
-            options.Scopes, GoogleCloudTelemetryOptions.DefaultScopes, resolveAccountEmail: true, requireOAuthAccessToken: true, time, logger);
+            options.Scopes, GoogleCloudTelemetryOptions.DefaultScopes, resolveAccountEmail: true, requireOAuthAccessToken: true, time, logger,
+            accountEmailBestEffort: true);
         return new GoogleCloudTelemetryTokenProvider(name, source, logger);
     }
 }

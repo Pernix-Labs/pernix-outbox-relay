@@ -157,6 +157,35 @@ public sealed class ApplicationDefaultAccessTokenSourceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Best_effort_email_failure_returns_token_without_email_and_is_not_retried()
+    {
+        using var source = new ApplicationDefaultAccessTokenSource(
+            null, GoogleCloudTelemetryOptions.DefaultScopes, true, true, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()),
+            new Uri(baseUrl + "/missing"), accountEmailBestEffort: true);
+
+        var first = await source.GetAsync(CancellationToken.None);
+        var second = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(FakeAccessToken, first.AccessToken);
+        Assert.Null(first.AccountEmail);
+        Assert.Null(second.AccountEmail);
+        Assert.Equal("ComputeCredential", first.CredentialType);
+        Assert.Single(requests, r => r.Path == "/missing");
+    }
+
+    [Fact]
+    public async Task Best_effort_email_still_resolves_when_available()
+    {
+        using var source = new ApplicationDefaultAccessTokenSource(
+            null, GoogleCloudTelemetryOptions.DefaultScopes, true, true, TimeProvider.System, NullLogger.Instance, _ => Task.FromResult(Compute()),
+            new Uri(baseUrl + EmailPath), accountEmailBestEffort: true);
+
+        var token = await source.GetAsync(CancellationToken.None);
+
+        Assert.Equal(FakeEmail, token.AccountEmail);
+    }
+
+    [Fact]
     public async Task Service_account_email_comes_from_the_credential()
     {
         using var rsa = RSA.Create(2048);
