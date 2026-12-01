@@ -80,7 +80,7 @@ internal sealed class HttpEndpointMap
 
         return variant.ByRoute is null
             ? (message.DeadLetter is not null || message.Route is null ? variant.Single : null)
-            : (message.DeadLetter is null && message.Route is { } route && variant.ByRoute.TryGetValue(route, out var e) ? e : null);
+            : (message.Route is { } route && variant.ByRoute.TryGetValue(route, out var e) ? e : null);
     }
 
     private sealed record Variant(HttpEndpoint? Single, FrozenDictionary<string, HttpEndpoint>? ByRoute);

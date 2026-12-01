@@ -66,9 +66,21 @@ public sealed class HttpEndpointMapTests
     }
 
     [Fact]
-    public void Routes_map_refuses_dead_letter_sends()
+    public void Routes_map_resolves_dead_letter_sends_by_route()
     {
-        Assert.Null(RoutesMap().Resolve(Send("alerts", DeadLetter)));
+        var map = RoutesMap();
+
+        Assert.Same(map.Resolve(Send("alerts")), map.Resolve(Send("alerts", DeadLetter)));
+        Assert.Same(map.Resolve(Send("audit")), map.Resolve(Send("audit", DeadLetter)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("orders")]
+    [InlineData("Alerts")]
+    public void Routes_map_refuses_dead_letter_with_unknown_or_missing_route(string? route)
+    {
+        Assert.Null(RoutesMap().Resolve(Send(route, DeadLetter)));
     }
 
     [Fact]
@@ -110,6 +122,25 @@ public sealed class HttpEndpointMapTests
     }
 
     [Fact]
+    public void Routed_dead_letter_outbox_gets_its_own_route_endpoints()
+    {
+        var (failures, factory) = HttpPlanFixture.Validate(new()
+        {
+            ["Routes:alerts:Url"] = $"{Https}/{{outbox}}/alerts",
+            ["Routes:audit:Url"] = $"{Https}/{{outbox}}/audit",
+            ["!Outboxes:1:Name"] = "Billing",
+            ["!Outboxes:1:Destination"] = "Other",
+            ["!Outboxes:1:DeadLetter:Destination"] = "Sink",
+        });
+
+        Assert.Empty(failures);
+        var map = factory.PlanOf("Sink").Endpoints;
+        Assert.Equal($"{Https}/Billing/alerts", map.Resolve(Send("alerts", DeadLetter, "Billing"))!.StaticUri!.AbsoluteUri);
+        Assert.Equal($"{Https}/Billing/audit", map.Resolve(Send("audit", DeadLetter, "Billing"))!.StaticUri!.AbsoluteUri);
+        Assert.Equal($"{Https}/Orders/alerts", map.Resolve(Send("alerts", DeadLetter, "Orders"))!.StaticUri!.AbsoluteUri);
+    }
+
+    [Fact]
     public void Resolve_on_url_map_allocates_nothing()
     {
         var map = UrlMap();
@@ -122,7 +153,7 @@ public sealed class HttpEndpointMapTests
     {
         var map = RoutesMap();
 
-        Assert.Equal(0, ResolveBytes(map, [Send("alerts"), Send("audit"), Send("orders")]));
+        Assert.Equal(0, ResolveBytes(map, [Send("alerts"), Send("audit"), Send("orders"), Send("alerts", DeadLetter), Send(null, DeadLetter)]));
     }
 
     [Fact]
