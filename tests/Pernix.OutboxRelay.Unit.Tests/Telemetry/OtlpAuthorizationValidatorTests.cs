@@ -189,31 +189,36 @@ public sealed class OtlpAuthorizationValidatorTests
     [Fact]
     public void Host_and_port_without_scheme_fails()
     {
-        settings["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "collector:4318";
+        settings["OTEL_EXPORTER_OTLP_ENDPOINT"] = "collector:4318";
 
-        Assert.Equal([$"{Path}: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must use https, or http to a loopback host (host '')"], Validate());
+        Assert.Equal([$"{Path}: OTEL_EXPORTER_OTLP_ENDPOINT must use https, or http to a loopback host (host '')"], Validate());
     }
 
     [Fact]
     public void Non_uri_endpoint_fails_as_not_absolute()
     {
-        settings["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = "not a uri";
+        settings["OTEL_EXPORTER_OTLP_ENDPOINT"] = "not a uri";
 
-        Assert.Equal([$"{Path}: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT must be an absolute URI"], Validate());
+        Assert.Equal([$"{Path}: OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute URI"], Validate());
     }
 
     [Fact]
-    public void Signal_endpoints_are_checked_per_signal()
+    public void Insecure_generic_endpoint_fails_even_when_signal_endpoints_use_https()
+    {
+        settings["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://10.0.0.5:4318";
+        settings["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "https://traces.example";
+        settings["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = "https://metrics.example";
+
+        Assert.Equal([$"{Path}: OTEL_EXPORTER_OTLP_ENDPOINT must use https, or http to a loopback host (host '10.0.0.5')"], Validate());
+    }
+
+    [Fact]
+    public void Signal_endpoints_are_ignored_like_the_sdk_ignores_them()
     {
         settings["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "http://10.0.0.5:4318";
-        settings["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = "http://10.0.0.6:4318";
+        settings["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = "not a uri";
 
-        Assert.Equal(
-            [
-                $"{Path}: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT must use https, or http to a loopback host (host '10.0.0.5')",
-                $"{Path}: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT must use https, or http to a loopback host (host '10.0.0.6')",
-            ],
-            Validate());
+        Assert.Empty(Validate());
     }
 
     [Fact]

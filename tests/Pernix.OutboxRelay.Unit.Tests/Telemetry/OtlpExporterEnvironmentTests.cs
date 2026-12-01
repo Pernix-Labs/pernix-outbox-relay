@@ -39,9 +39,9 @@ public sealed class OtlpExporterEnvironmentTests
     }
 
     [Theory]
-    [InlineData("Traces", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://traces.example")]
-    [InlineData("Metrics", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "https://metrics.example")]
-    public void Signal_variables_win_over_generic(string signalName, string protocolSource, string protocol, string endpointSource, string endpoint)
+    [InlineData("Traces")]
+    [InlineData("Metrics")]
+    public void Signal_variables_never_affect_endpoint_or_protocol(string signalName)
     {
         var root = Root(new()
         {
@@ -49,16 +49,16 @@ public sealed class OtlpExporterEnvironmentTests
             ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://generic.example",
             ["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] = "http/protobuf",
             ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "https://traces.example",
-            ["OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"] = "grpc",
+            ["OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"] = "http/protobuf",
             ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = "https://metrics.example",
         });
 
         var settings = OtlpExporterEnvironment.Resolve(root, Enum.Parse<OtlpSignal>(signalName));
 
-        Assert.Equal(protocolSource, settings.ProtocolSource);
-        Assert.Equal(protocol, settings.Protocol);
-        Assert.Equal(endpointSource, settings.EndpointSource);
-        Assert.Equal(endpoint, settings.Endpoint);
+        Assert.Equal("OTEL_EXPORTER_OTLP_PROTOCOL", settings.ProtocolSource);
+        Assert.Equal("grpc", settings.Protocol);
+        Assert.Equal("OTEL_EXPORTER_OTLP_ENDPOINT", settings.EndpointSource);
+        Assert.Equal("https://generic.example", settings.Endpoint);
     }
 
     [Theory]
@@ -81,12 +81,13 @@ public sealed class OtlpExporterEnvironmentTests
     }
 
     [Fact]
-    public void Signal_protocol_picks_the_default_endpoint_for_that_signal_only()
+    public void Signal_protocol_does_not_change_the_default_endpoint()
     {
         var root = Root(new() { ["OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"] = "http/protobuf" });
 
         Assert.Equal("http://localhost:4317", OtlpExporterEnvironment.Resolve(root, OtlpSignal.Traces).Endpoint);
-        Assert.Equal("http://localhost:4318", OtlpExporterEnvironment.Resolve(root, OtlpSignal.Metrics).Endpoint);
+        Assert.Equal("http://localhost:4317", OtlpExporterEnvironment.Resolve(root, OtlpSignal.Metrics).Endpoint);
+        Assert.Equal("grpc", OtlpExporterEnvironment.Resolve(root, OtlpSignal.Metrics).Protocol);
     }
 
     [Fact]
@@ -94,13 +95,15 @@ public sealed class OtlpExporterEnvironmentTests
     {
         var root = Root(new()
         {
-            ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "",
-            ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://generic.example",
+            ["OTEL_EXPORTER_OTLP_PROTOCOL"] = " ",
+            ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "",
         });
 
         var settings = OtlpExporterEnvironment.Resolve(root, OtlpSignal.Traces);
 
-        Assert.Equal("OTEL_EXPORTER_OTLP_ENDPOINT", settings.EndpointSource);
+        Assert.Equal("default", settings.ProtocolSource);
+        Assert.Equal("default", settings.EndpointSource);
+        Assert.Equal("http://localhost:4317", settings.Endpoint);
     }
 
     [Fact]

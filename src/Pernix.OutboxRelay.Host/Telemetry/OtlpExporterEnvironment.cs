@@ -16,7 +16,7 @@ internal readonly record struct OtlpExporterSettings(
     string? Endpoint,
     IReadOnlyList<(string Variable, string Name)> HeaderNames);
 
-// Same precedence as the SDK. Header values are never read into the result.
+// AddOtlpExporter() reads endpoint and protocol from generic variables only (SDK 1.20.1). Header values are never read.
 internal static class OtlpExporterEnvironment
 {
     public const string DefaultSource = "default";
@@ -30,8 +30,8 @@ internal static class OtlpExporterEnvironment
 
         var signalPrefix = Prefix + (signal == OtlpSignal.Traces ? "TRACES_" : "METRICS_");
 
-        var (protocolSource, protocol) = First(root, signalPrefix + "PROTOCOL", Prefix + "PROTOCOL") ?? (DefaultSource, Grpc);
-        var (endpointSource, endpoint) = First(root, signalPrefix + "ENDPOINT", Prefix + "ENDPOINT")
+        var (protocolSource, protocol) = Read(root, Prefix + "PROTOCOL") ?? (DefaultSource, Grpc);
+        var (endpointSource, endpoint) = Read(root, Prefix + "ENDPOINT")
             ?? (DefaultSource, string.Equals(protocol, HttpProtobuf, StringComparison.OrdinalIgnoreCase) ? "http://localhost:4318" : "http://localhost:4317");
 
         var headerNames = new List<(string Variable, string Name)>();
@@ -41,18 +41,10 @@ internal static class OtlpExporterEnvironment
         return new OtlpExporterSettings(signal, protocolSource, protocol, endpointSource, endpoint, headerNames);
     }
 
-    private static (string Source, string Value)? First(IConfiguration root, string signalVariable, string genericVariable)
+    private static (string Source, string Value)? Read(IConfiguration root, string variable)
     {
-        foreach (var variable in (ReadOnlySpan<string>)[signalVariable, genericVariable])
-        {
-            var value = root[variable];
-            if (!string.IsNullOrWhiteSpace(value))
-            {
-                return (variable, value.Trim());
-            }
-        }
-
-        return null;
+        var value = root[variable];
+        return string.IsNullOrWhiteSpace(value) ? null : (variable, value.Trim());
     }
 
     private static void AddHeaderNames(IConfiguration root, string variable, List<(string Variable, string Name)> names)
