@@ -159,7 +159,7 @@ Defaults:
 
 ### Allocation guard
 
-`AllocationGuardTests` runs the harness in child processes and fails when a cell is above its ceiling or a heap check fails. It covers 27 cells (`term` defaults, `term` dlq-routes, `session` batch 500 h1, `fixed` read-empty and check, `idle`), plus `flat --target term`, `flat --target session` and `churn`.
+`AllocationGuardTests` runs the harness in child processes and fails when a cell is above its ceiling or a heap check fails. It covers 27 cells (`term` defaults, `dlq-routes` included, `session` batch 500 h1, `fixed` read-empty and check, `idle`), plus `flat --target term`, `flat --target session` and `churn`.
 
 ```sh
 dotnet test --project tests/Pernix.OutboxRelay.Unit.Tests --filter-class "Pernix.OutboxRelay.Unit.Tests.Allocation.AllocationGuardTests" --explicit only --output Detailed
