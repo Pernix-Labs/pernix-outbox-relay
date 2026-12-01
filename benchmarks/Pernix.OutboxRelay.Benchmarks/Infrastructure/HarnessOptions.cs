@@ -30,7 +30,7 @@ internal sealed record HarnessOptions(
           term | kafka | kafka-dlq | kafka-dlq-routes | session | fixed | idle | flat | churn | loopback | http-floor | http | http-dlq | http-stub | all (default)
                                        GC-delta scenarios
         options:
-          --modes None,PerKey,Strict      --dests null,kafka,dlq,dlq-routes,http,http-tpl,http-sat,http-dlq,http2 (idle: null,kafka,http)
+          --modes None,PerKey,Strict      --dests null,kafka,dlq,dlq-routes,http,http-tpl,http-sat,http-dlq,http2 (idle: null,kafka,http; term opt-in: dlq-routed)
           --headers 0,1,3,4 (term, kafka, kafka-dlq, kafka-dlq-routes, http-floor, http, http-dlq, http-stub, flat --target term; session: 1,3)
           --batches 500,100,10,1          --n <count per round>
           --warm <warm-up count>          --rounds <n> (default 3)          --seconds <idle window> (default 30)
@@ -44,6 +44,8 @@ internal sealed record HarnessOptions(
 
     private static readonly OrderingMode[] AllModes = [OrderingMode.None, OrderingMode.PerKey, OrderingMode.Strict];
     private static readonly string[] TermDests = ["null", "kafka", "dlq", "dlq-routes", "http", "http-tpl", "http-sat", "http-dlq", "http2"];
+    // Opt-in, never a default: control for dlq-routes (routed rows, single-address dead letter).
+    private static readonly string[] AcceptedTermDests = [.. TermDests, "dlq-routed"];
     private static readonly string[] IdleDests = ["null", "kafka"];
     private static readonly string[] Targets = ["term", "session"];
     private static readonly int[] HeaderCounts = [0, 1, 3, 4];
@@ -98,7 +100,7 @@ internal sealed record HarnessOptions(
             options = name switch
             {
                 "--modes" => options with { Modes = List(name, value, ParseMode) },
-                "--dests" => options with { Dests = List(name, value, v => OneOf(name, v, TermDests)) },
+                "--dests" => options with { Dests = List(name, value, v => OneOf(name, v, AcceptedTermDests)) },
                 "--headers" => options with { Headers = List(name, value, v => OneOf(name, ParseInt(name, v, 0), HeaderCounts)) },
                 "--batches" => options with { Batches = List(name, value, v => ParseInt(name, v, 1)) },
                 "--n" => options with { Count = ParseLong(name, value) },

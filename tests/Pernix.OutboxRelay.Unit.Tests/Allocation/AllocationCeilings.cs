@@ -21,6 +21,7 @@ internal static class AllocationCeilings
     public const string IdleNoise = "idle noise, --rounds 1";
 
     // term kafka and dlq rows re-measured at 835b04a. Http rows measured at c9fe4f1, dlq-routes rows at 92d6bfb, both on the M6. Every other row is from 85e6bf6.
+    // dlq-routes exceeds dlq by the x-original-route header alone (+48 B), matched by routed rows on a single-address dead letter at f45a2a4 on the M6: BENCHMARKS.md.
     public static readonly MeasuredOn MeasuredOn = new(
         "Apple M5, 10 cores, 24 GB RAM, macOS 27.2 (26B123), arm64; Http and dlq-routes rows Apple M6, 12 cores, 32 GB RAM, macOS 27.2.1 (26B131), arm64",
         "85e6bf6, term kafka/dlq 835b04a, Http c9fe4f1, dlq-routes 92d6bfb",
