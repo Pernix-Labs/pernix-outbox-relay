@@ -237,6 +237,84 @@ public sealed class EfBehaviourPinTests(EfPostgreSqlFixture postgres)
         Assert.Contains("RollingBackToSavepointAsync", names);
         Assert.DoesNotContain(names, n => n.StartsWith("TransactionRol", StringComparison.Ordinal));
         Assert.Same(transaction, context.Database.CurrentTransaction);
+
+        // Savepoint events fire inside the save: after SavingChanges, before SaveChangesFailed.
+        Assert.Equal(
+            ["SavingChangesAsync", "CreatingSavepointAsync", "CreatedSavepointAsync", "RollingBackToSavepointAsync", "RolledBackToSavepointAsync", "SaveChangesFailedAsync"],
+            Names(recorder.Matching("SavingChanges", "SaveChangesFailed", "CreatingSavepoint", "CreatedSavepoint", "RollingBackToSavepoint", "RolledBackToSavepoint")));
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task User_savepoints_raise_nameless_events_with_bound_transaction_id_outside_any_save(bool async)
+    {
+        var schema = await postgres.CreateSchemaAsync();
+        var recorder = new EventRecorder();
+        await using var context = CreateContext(schema, recorder);
+        await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+        recorder.Clear();
+
+        if (async)
+        {
+            await transaction.CreateSavepointAsync("a", Ct);
+            await transaction.RollbackToSavepointAsync("a", Ct);
+            await transaction.ReleaseSavepointAsync("a", Ct);
+        }
+        else
+        {
+            transaction.CreateSavepoint("a");
+            transaction.RollbackToSavepoint("a");
+            transaction.ReleaseSavepoint("a");
+        }
+
+        var suffix = async ? "Async" : string.Empty;
+        Assert.Equal(
+            [
+                "CreatingSavepoint" + suffix, "CreatedSavepoint" + suffix,
+                "RollingBackToSavepoint" + suffix, "RolledBackToSavepoint" + suffix,
+                "ReleasingSavepoint" + suffix, "ReleasedSavepoint" + suffix,
+            ],
+            Names(recorder.Events));
+        Assert.All(recorder.Events, e =>
+        {
+            // Exact base type: the event data carries no savepoint name.
+            Assert.Equal(typeof(TransactionEventData), e.EventDataType);
+            Assert.Equal(transaction.TransactionId, e.TransactionId);
+        });
+        Assert.Empty(recorder.Matching("SavingChanges"));
+    }
+    [Fact]
+    public async Task DbTransaction_Connection_stays_set_after_direct_commit_while_ef_holds_transaction()
+    {
+        var schema = await postgres.CreateSchemaAsync();
+        await using var context = CreateContext(schema);
+        await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+        var dbTransaction = transaction.GetDbTransaction();
+        Assert.NotNull(dbTransaction.Connection);
+
+        dbTransaction.Commit();
+
+        // Completion shows as a throwing IsolationLevel, not as a null Connection.
+        Assert.NotNull(dbTransaction.Connection);
+        AssertCompleted(dbTransaction);
+        Assert.Same(transaction, context.Database.CurrentTransaction);
+    }
+    [Fact]
+    public async Task DbTransaction_Connection_stays_set_after_raw_sql_commit_while_ef_holds_transaction()
+    {
+        var schema = await postgres.CreateSchemaAsync();
+        await using var context = CreateContext(schema);
+        await using var transaction = await context.Database.BeginTransactionAsync(Ct);
+        var dbTransaction = transaction.GetDbTransaction();
+        context.Items.Add(new Item { Name = "raw" });
+        await context.SaveChangesAsync(Ct);
+
+        await context.Database.ExecuteSqlRawAsync("COMMIT", Ct);
+
+        Assert.NotNull(dbTransaction.Connection);
+        AssertCompleted(dbTransaction);
+        Assert.Same(transaction, context.Database.CurrentTransaction);
+        Assert.Equal(["raw"], await schema.ItemNamesAsync());
     }
     [Theory]
     [InlineData(false)]
@@ -441,9 +519,15 @@ public sealed class EfBehaviourPinTests(EfPostgreSqlFixture postgres)
     private static object? FindProbe(DbContext context) =>
         ((IInfrastructure<IServiceProvider>)context).Instance.GetService(typeof(ProbeService));
 
+    private static void AssertCompleted(DbTransaction transaction)
+    {
+        var thrown = Assert.Throws<InvalidOperationException>(() => transaction.IsolationLevel);
+        Assert.Contains("has completed", thrown.Message, StringComparison.Ordinal);
+    }
+
     private static List<string> Names(IEnumerable<RecordedEvent> events) => events.Select(e => e.Name).ToList();
 
-    private sealed record RecordedEvent(string Name, DbContext? Context, Guid TransactionId, bool HadCurrentTransaction);
+    private sealed record RecordedEvent(string Name, DbContext? Context, Guid TransactionId, bool HadCurrentTransaction, Type EventDataType);
     private sealed class EventRecorder : ISaveChangesInterceptor, IDbTransactionInterceptor
     {
         private readonly List<RecordedEvent> events = [];
@@ -472,17 +556,25 @@ public sealed class EfBehaviourPinTests(EfPostgreSqlFixture postgres)
             return new(result);
         }
 
+        public void SaveChangesFailed(DbContextErrorEventData eventData) => RecordSave(nameof(SaveChangesFailed), eventData);
+
+        public Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            RecordSave(nameof(SaveChangesFailedAsync), eventData);
+            return Task.CompletedTask;
+        }
+
         public InterceptionResult<DbTransaction> TransactionStarting(
             DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result)
         {
-            Record(nameof(TransactionStarting), eventData.Context, eventData.TransactionId);
+            Record(nameof(TransactionStarting), eventData.Context, eventData.TransactionId, eventData.GetType());
             return result;
         }
 
         public ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
             DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
         {
-            Record(nameof(TransactionStartingAsync), eventData.Context, eventData.TransactionId);
+            Record(nameof(TransactionStartingAsync), eventData.Context, eventData.TransactionId, eventData.GetType());
             return new(result);
         }
 
@@ -633,15 +725,15 @@ public sealed class EfBehaviourPinTests(EfPostgreSqlFixture postgres)
 
         private void RecordSave(string name, DbContextEventData eventData)
         {
-            events.Add(new RecordedEvent(name, eventData.Context, Guid.Empty, eventData.Context?.Database.CurrentTransaction is not null));
+            events.Add(new RecordedEvent(name, eventData.Context, Guid.Empty, eventData.Context?.Database.CurrentTransaction is not null, eventData.GetType()));
             ThrowIfConfigured(name);
         }
 
-        private void Record(string name, TransactionEventData eventData) => Record(name, eventData.Context, eventData.TransactionId);
+        private void Record(string name, TransactionEventData eventData) => Record(name, eventData.Context, eventData.TransactionId, eventData.GetType());
 
-        private void Record(string name, DbContext? context, Guid transactionId)
+        private void Record(string name, DbContext? context, Guid transactionId, Type eventDataType)
         {
-            events.Add(new RecordedEvent(name, context, transactionId, false));
+            events.Add(new RecordedEvent(name, context, transactionId, false, eventDataType));
             ThrowIfConfigured(name);
         }
 
