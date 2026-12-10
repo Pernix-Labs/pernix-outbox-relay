@@ -33,6 +33,8 @@ public sealed class EmptyQueueAllocationTests
         var transaction = new FakeTransaction();
         var transactionId = Guid.NewGuid();
         var contextData = new DbContextEventData(definition, static (_, _) => string.Empty, context);
+        var savedData = new SaveChangesCompletedEventData(definition, static (_, _) => string.Empty, context, 0);
+        var errorData = new DbContextErrorEventData(definition, static (_, _) => string.Empty, context, new InvalidOperationException());
         var transactionData = new TransactionEventData(
             definition, static (_, _) => string.Empty, transaction, context, transactionId, Guid.NewGuid(), true, DateTimeOffset.UtcNow);
         var endData = new TransactionEndEventData(
@@ -48,6 +50,12 @@ public sealed class EmptyQueueAllocationTests
             {
                 interceptor.SavingChanges(contextData, default);
                 pending += Pending(interceptor.SavingChangesAsync(contextData, default, ct));
+                interceptor.SavedChanges(savedData, 0);
+                pending += Pending(interceptor.SavedChangesAsync(savedData, 0, ct));
+                interceptor.SaveChangesFailed(errorData);
+                pending += Pending(interceptor.SaveChangesFailedAsync(errorData, ct));
+                interceptor.SaveChangesCanceled(contextData);
+                pending += Pending(interceptor.SaveChangesCanceledAsync(contextData, ct));
                 interceptor.TransactionStarted(connection, endData, transaction);
                 pending += Pending(interceptor.TransactionStartedAsync(connection, endData, transaction, ct));
                 interceptor.TransactionCommitting(transaction, transactionData, default);
@@ -58,6 +66,12 @@ public sealed class EmptyQueueAllocationTests
                 pending += Pending(interceptor.TransactionRollingBackAsync(transaction, transactionData, default, ct));
                 interceptor.TransactionUsed(connection, transactionData, transaction);
                 pending += Pending(interceptor.TransactionUsedAsync(connection, transactionData, transaction, ct));
+                interceptor.CreatedSavepoint(transaction, transactionData);
+                pending += Pending(interceptor.CreatedSavepointAsync(transaction, transactionData, ct));
+                interceptor.RolledBackToSavepoint(transaction, transactionData);
+                pending += Pending(interceptor.RolledBackToSavepointAsync(transaction, transactionData, ct));
+                interceptor.ReleasedSavepoint(transaction, transactionData);
+                pending += Pending(interceptor.ReleasedSavepointAsync(transaction, transactionData, ct));
                 queue.ResetState();
                 pending += Pending(queue.ResetStateAsync(ct));
             }

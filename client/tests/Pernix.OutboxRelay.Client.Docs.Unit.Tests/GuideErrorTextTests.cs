@@ -57,6 +57,7 @@ public sealed partial class GuideErrorTextTests
     [InlineData("E6")]
     [InlineData("E7")]
     [InlineData("E8")]
+    [InlineData("E9")]
     [InlineData("CE1")]
     [InlineData("CE2")]
     [InlineData("CE3")]

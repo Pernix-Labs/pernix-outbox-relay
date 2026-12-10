@@ -1,0 +1,47 @@
+# Journal: 2026-12-10-ef-bypassed-commit
+run: run_9a54f09b3e25
+
+- 2026-12-10T13:39:00Z run-created — run_9a54f09b3e25
+- 2026-12-10T13:39:00Z supervised — task task_f337fb2239e0 dispatch ctx_7dd59a820c39
+- 2026-12-10T13:42:06Z gate — ask gate_d05f20d36b10 on task_af8779adecbd (status completed): approve requirements.md
+- 2026-12-10T13:42:32Z gate — requirements.md request-changes (foreman): add DbContext type to discard Warning per ADR 0001 amendment; Q1 O1, Q2 E9 over E3, Q3 in scope confirmed
+- 2026-12-10T13:43:29Z gate — ask gate_3411e9accfa7 on task_fd00ca06d059 (status completed): approve revised requirements.md
+- 2026-12-10T13:43:48Z gate — requirements.md approve (foreman)
+- 2026-12-10T13:47:09Z gate — ask gate_dd20c04aa6bc on task_8dd977ba1e85 (status completed): approve design.md
+- 2026-12-10T13:47:36Z gate — design.md approve (foreman): D2, D3 OK; R1 condition: if floor pins fail, state floor behaviour in docs/client-packages.md Remaining loss case too and pin it with a test; Q1 O1, Q2 O1
+- 2026-12-10T13:50:05Z gate — ask gate_f73c830c0c43 on task_5d52d688e443 (status completed): approve tasks.md
+- 2026-12-10T13:50:20Z gate — tasks.md approve (foreman)
+- 2026-12-10T13:50:22Z dag-materialized — 7 created, 0 replaced, 0 orphaned, 0 unchanged (map: .claude/orca-spec/runs/run_9a54f09b3e25/dag-map.json)
+- 2026-12-10T13:52:05Z worker_done — coord 3, sha ada3496, pins added, R1 not triggered (floor pins pass)
+- 2026-12-10T13:52:05Z verify-minted — coord 3 round 1, task task_ccfa4923331f
+- 2026-12-10T13:53:22Z worker_done — coord 1, sha 0a6a4de, EF package change, 278 unit + 118 IT + floor green
+- 2026-12-10T13:53:22Z verify-minted — coord 1 round 1, task task_be9051b50fd7
+- 2026-12-10T13:54:41Z verdict — coord 1 APPROVE
+- 2026-12-10T13:55:59Z verdict — coord 3 APPROVE
+- 2026-12-10T13:57:32Z worker_done — coord 5, sha 8a2dcb8, SavepointTests 5 cases; AC7 exact only without messages between nested savepoints (asked foreman)
+- 2026-12-10T13:57:32Z verify-minted — coord 5 round 1, task task_3179590777a8
+- 2026-12-10T13:57:41Z worker_done — coord 4, sha 80fc154, BypassedCommitTests 24 green
+- 2026-12-10T13:57:42Z verify-minted — coord 4 round 1, task task_501a69c12755
+- 2026-12-10T13:57:55Z gate — ask gate_85763452f809 on task_3179590777a8 (status ready): Req 3 AC7 nested-savepoint exactness
+- 2026-12-10T13:57:55Z gate — ask gate_c12be61c5e37 on task_5970fdb21336 (status ready): Req 3 AC7 nested-savepoint exactness
+- 2026-12-10T13:57:55Z gate — ask gate_bd75fbcf3981 on task_b9361a74f400 (status ready): Req 3 AC7 nested-savepoint exactness
+- 2026-12-10T13:58:32Z gate — AC7 ruling O1 (foreman): keep audit-trail savepoint behaviour; 'in order' exact only when inner savepoint released (or nothing enqueued between) before outer rollback; otherwise later messages kept (extra sends, none lost); documented in guide, XML docs, ADR 0021. Foreman informed architect (msg_b0c2769e0aab).
+- 2026-12-10T13:58:44Z verdict — coord 4 APPROVE
+- 2026-12-10T13:58:56Z worker_done — coord 2, sha 6cc5515, probe unit tests + zero-alloc callbacks, 283 green
+- 2026-12-10T13:58:57Z verify-minted — coord 2 round 1, task task_ec966da7db48
+- 2026-12-10T13:59:09Z note — task 6 scope extended by addendum: AC7 ruling text in guide + XML docs in OutboxDbContextExtensions.cs, IOutboxQueue.cs (task 1 files, task 1 approved)
+- 2026-12-10T13:59:51Z rework-minted — coord 5 round 1, task task_459eed75454c
+- 2026-12-10T14:00:27Z worker_done — coord 6, sha 8d44cf5, guide + release notes + XML savepoint addendum; stale 'PublishAsync(DbContext) does not touch the queue' line in EF explicit transaction section left for closeout
+- 2026-12-10T14:00:27Z verify-minted — coord 6 round 1, task task_86f7956624d3
+- 2026-12-10T14:01:53Z worker_done — coord 7, sha 79a6348, ADR 0021 + index
+- 2026-12-10T14:01:53Z verify-minted — coord 7 round 1, task task_6196663a7872
+- 2026-12-10T14:02:25Z verdict — coord 2 APPROVE
+- 2026-12-10T14:02:25Z worker_done — coord 5, sha ec593c2, rework 1: discriminating failed-save test via command interceptor, AC7 limit pin
+- 2026-12-10T14:02:26Z verify-minted — coord 5 round 2, task task_fe12771d7dbd
+- 2026-12-10T14:03:09Z verdict — coord 5 APPROVE
+- 2026-12-10T14:03:20Z verdict — coord 6 APPROVE
+- 2026-12-10T14:03:46Z verdict — coord 7 APPROVE
+- 2026-12-10T14:05:23Z closeout — closeout d9f52fb; all 7 coords approved
+- 2026-12-10T14:08:07Z gate — ask gate_bd463a9d1868 on task_20d070230587 (status completed): PR #18 verdict
+- 2026-12-10T14:19:56Z note — PR #18 relay image-scan HIGH=2 (base image, unrelated); foreman O1: base-image fix in separate PR (task_3dc730cf04ee); rebase #18 after it merges
+- 2026-12-10T16:14:38Z gate — ask gate_bd463a9d1868 on task_20d070230587 (status blocked): PR #18 verdict after rebase on 1aedfcf, checks green (run 48588202636)

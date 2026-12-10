@@ -11,7 +11,7 @@ public sealed class DiscardTests(EfPostgreSqlFixture postgres)
     private const string Category = "Pernix.OutboxRelay.Client.EntityFrameworkCore.OutboxQueue";
 
     private const string Template =
-        "Discarded {Count} queued outbox messages for outbox table {OutboxTable}. The context was disposed or returned to the pool, or its EF transaction ended without CommitAsync or a rollback through EF.";
+        "Discarded {Count} queued outbox messages for outbox table {OutboxTable} in DbContext {ContextType}. The context was disposed or returned to the pool, or its EF transaction ended without CommitAsync or a rollback through EF.";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -147,7 +147,7 @@ public sealed class DiscardTests(EfPostgreSqlFixture postgres)
     }
 
     [Fact]
-    public async Task Discard_warning_has_count_and_table_only()
+    public async Task Discard_warning_has_count_table_and_context_type_only()
     {
         const string Key = "secret-key-7f3a";
         const string Payload = "secret-payload-9c1e";
@@ -172,13 +172,14 @@ public sealed class DiscardTests(EfPostgreSqlFixture postgres)
         Assert.Equal(1, warning.EventId.Id);
         Assert.Equal("OutboxMessagesDiscarded", warning.EventId.Name);
         Assert.Equal(
-            $"Discarded 3 queued outbox messages for outbox table {table}. The context was disposed or returned to the pool, or its EF transaction ended without CommitAsync or a rollback through EF.",
+            $"Discarded 3 queued outbox messages for outbox table {table} in DbContext {nameof(ItemsDbContext)}. The context was disposed or returned to the pool, or its EF transaction ended without CommitAsync or a rollback through EF.",
             warning.Message);
 
         Assert.Equal(3, warning.Value("Count"));
         Assert.Equal(table, warning.Value("OutboxTable"));
+        Assert.Equal(nameof(ItemsDbContext), warning.Value("ContextType"));
         Assert.Equal(Template, warning.Value("{OriginalFormat}"));
-        Assert.Equal(["Count", "OutboxTable", "{OriginalFormat}"], warning.State.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(["ContextType", "Count", "OutboxTable", "{OriginalFormat}"], warning.State.Select(p => p.Key).Order(StringComparer.Ordinal));
 
         foreach (var secret in new[] { Key, Payload, HeaderName, HeaderValue })
         {
