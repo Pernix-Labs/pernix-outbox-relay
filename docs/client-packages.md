@@ -467,11 +467,12 @@ Commit rules:
 - Synchronous `Commit()` with a non-empty queue throws E3. The transaction is not committed.
 - Transactions from `Database.UseTransaction` are refused (E4). Use `PublishAsync(DbContext, ...)` there.
 - A failed write of the queue at commit poisons the transaction. A later commit of it throws E5.
+- When the transaction holding queued messages was completed outside EF while EF still holds it, the next `SaveChanges[Async]`, enqueue, `PublishAsync(DbContext, ...)` or `Commit[Async]` logs the [Discard Warning](#discard-warning), clears the queue and throws E9 before any SQL. At commit E9 comes before E5 and E3.
 
 End without commit:
 
-- Rollback, a failed publish at commit, and dispose without commit clear the queue (dispose reports the [Discard Warning](#discard-warning)).
-- A rollback to a savepoint does not clear messages enqueued after the savepoint.
+- Rollback, a failed publish at commit, and dispose without commit clear the queue (dispose reports the [Discard Warning](#discard-warning)). A rollback through EF after the transaction was completed outside EF also logs the Warning, then the provider's own error for the completed transaction surfaces.
+- A rollback to a savepoint drops the messages enqueued after it and keeps the earlier ones. A released savepoint keeps them. Savepoints are tracked last in, first out by order, not name, because EF savepoint events carry no name. EF's own savepoint inside `SaveChanges` is ignored, so a failed `SaveChanges` in your transaction keeps all queued messages. Limits, both causing extra sends and never a loss: a rollback to an older named savepoint while later savepoints are live keeps the messages enqueued after the most recent live one. A rollback keeps its savepoint live, so rolling back to an inner savepoint and then to an outer one keeps the messages enqueued between them unless the inner savepoint was released first.
 - After any failed transaction, re-run the unit of work on a fresh context.
 
 Execution strategy. Under a retrying strategy (`EnableRetryOnFailure` or a custom `IExecutionStrategy`), enqueue only after `BeginTransactionAsync`, inside the operation passed to `strategy.ExecuteAsync`. An enqueue with no current EF transaction throws E8 and queues nothing, because a retry could commit the business writes without the message. When a retry runs, the failed attempt's messages are discarded with the Warning and the retry writes the messages it enqueues.
@@ -499,7 +500,14 @@ Decorator caveat. A custom `IExecutionStrategy` that does not derive from `Execu
 
 Buffers. The queue keeps references to each message's key and payload buffers until the transaction commits or rolls back, or the queue discards the message. Do not change or reuse those buffers before then.
 
-Remaining loss case. Business writes commit without the queued messages when EF does not see the commit: an EF transaction committed through `GetDbTransaction().Commit()`, `ExecuteUpdate` or raw SQL without an EF transaction, or an ambient `TransactionScope` with no `SaveChanges` after the enqueue. Inside a scope, `SaveChanges` with a non-empty queue throws E2 and saves nothing. Use the [explicit transaction](#ef-core-explicit-transaction) path there.
+Remaining loss case. Per `pernix-architecture/adr/0001-transactional-row-writer-pattern.md`, "Clarification (2026-12-08): EF-invisible commits and savepoints" and "Amendment (2026-12-09): precise limits of the EF clarification":
+
+- Business writes commit without the queued messages when EF does not see the commit: `GetDbTransaction().Commit()`, raw SQL `COMMIT`, `ExecuteUpdate` or `ExecuteDelete` outside an EF transaction, or an ambient `TransactionScope` with no `SaveChanges` after the enqueue. Inside a scope, `SaveChanges` with a non-empty queue throws E2 and saves nothing.
+- While EF still holds the completed transaction, the next `SaveChanges[Async]`, enqueue, `PublishAsync(DbContext, ...)` or `Commit[Async]` throws E9 and logs the [Discard Warning](#discard-warning).
+- Once EF has disposed the transaction, only the Warning is logged, at the context's next use or dispose.
+- Not detected: a raw `COMMIT`, then a new transaction on the same connection passed to `Database.UseTransaction`. Npgsql returns the same transaction instance, so the queue is written in the new transaction, not the one that committed the business rows.
+
+Fix: publish with `PublishAsync(DbContext, ...)` before completing a transaction outside EF, or use the [explicit transaction](#ef-core-explicit-transaction) path.
 
 ## Errors
 
@@ -518,6 +526,7 @@ EF package (`Pernix.OutboxRelay.Client.EntityFrameworkCore`):
 | E6 | `InvalidOperationException` | `UseOutbox was already called on this DbContextOptionsBuilder.` | Second `UseOutbox` on one options builder. | Call `UseOutbox` once per context configuration. |
 | E7 | `InvalidOperationException` | `The context has no current EF transaction.` | `PublishAsync(DbContext, ...)` without `Database.CurrentTransaction`, including inside a `TransactionScope`. | Begin with `Database.BeginTransactionAsync`. Inside a scope use `PublishEnlistedAsync(context.Database.GetDbConnection(), ...)`. |
 | E8 | `InvalidOperationException` | `The context's execution strategy retries on failure and the context has no current EF transaction, so a retry could commit the business writes without this message.` | Enqueue with no current EF transaction under a retrying execution strategy. Nothing was queued. | Enqueue inside `strategy.ExecuteAsync`, after `BeginTransactionAsync`. |
+| E9 | `InvalidOperationException` | `The EF transaction holding queued outbox messages was completed outside EF, for example by GetDbTransaction().Commit(), so its business writes may have committed without them.` | `SaveChanges[Async]`, enqueue, `PublishAsync(DbContext, ...)` or `Commit[Async]` after the transaction holding queued messages was completed outside EF (`GetDbTransaction().Commit()`, raw SQL `COMMIT`) while EF still holds it. The queued messages were discarded with the Warning. Nothing was sent to the database. | Commit with `CommitAsync`, or publish with `PublishAsync(DbContext, ...)` before completing the transaction outside EF. |
 
 Publisher and core (`Pernix.OutboxRelay.Client`, `Pernix.OutboxRelay.Client.PostgreSql`):
 
@@ -542,7 +551,7 @@ Log (EF package):
 
 | code | exception | message | cause | fix |
 |---|---|---|---|---|
-| Warning | none, Warning `OutboxMessagesDiscarded`, event id 1 | `Discarded <count> queued outbox messages for outbox table <table>.` | Queued messages were dropped without being written. See [Discard Warning](#discard-warning). | Re-run the unit of work. Check for the remaining loss case. |
+| Warning | none, Warning `OutboxMessagesDiscarded`, event id 1 | `Discarded <count> queued outbox messages for outbox table <table> in DbContext <context>.` | Queued messages were dropped without being written. See [Discard Warning](#discard-warning). | Re-run the unit of work. Check for the remaining loss case. |
 <!-- /docs-check: error-messages -->
 
 ## Discard Warning
@@ -552,7 +561,9 @@ Log (EF package):
 - the context is disposed or returned to the pool with a non-empty queue;
 - the EF transaction the messages were enqueued in ended without `CommitAsync` and without a rollback through EF, seen at the context's next use;
 - messages were flushed at commit but that transaction did not commit;
-- a retrying execution strategy starts a new attempt (the failed attempt's messages).
+- a retrying execution strategy starts a new attempt (the failed attempt's messages);
+- E9 is thrown (logged before the throw);
+- EF rolls back a transaction that was completed outside EF.
 
 A re-run unit of work enqueues and writes them again. In every case except the [remaining loss case](#ef-core-queue) the business writes did not commit either. Only that case loses a message whose business change committed.
 
@@ -568,7 +579,7 @@ var options = new DbContextOptionsBuilder<AppDb>()
     .Options;
 ```
 
-It carries the table text and the count only, never a key, payload or header value.
+It carries the count, the table text and the context type (`Type.Name` of the `DbContext`) only, never a key, payload or header value.
 
 ## Write order
 
@@ -764,3 +775,13 @@ Both registrations validate `route` at the call (CE11, CE12). A second registrat
 | PostgreSQL tested | 13.23 (DDL apply), 17.11 (all suites). |
 
 The first client version is 1.0.0. SemVer: major = producer contract change or breaking API, minor = new API or new `Vnnn` script, patch = fixes. A destructive `Vnnn` is a major. The package version is independent of the relay version line (tags `client/v*` vs `relay/v*`, [ADR 0013](adr/0013-adopt-pernix-ci-and-tag-only-versions.md)). A relay release that needs schema version N or later says so, and the matching client minor ships `V00N`. Prerelease versions come from `client/vX.Y.Z-<pre>` tags and are for trial only.
+
+### Release notes
+
+#### 1.1.0
+
+1. New `InvalidOperationException` E9 at `SaveChanges[Async]`, enqueue, `PublishAsync(DbContext, ...)`, `Commit[Async]` when the transaction holding queued messages was completed outside EF. 1.0.0 lost those messages silently or threw CE3 `The transaction is completed.`; sync `Commit()` threw E3.
+2. Rollback to a savepoint drops messages enqueued after it (LIFO, limit stated).
+3. `UseTransaction` while EF holds a transaction no longer drops the queue.
+4. Warning `OutboxMessagesDiscarded` adds `{ContextType}` and its message text changes.
+5. No API change. Minor per § Compatibility and versioning.

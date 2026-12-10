@@ -13,8 +13,10 @@ public interface IOutboxQueue<TContext>
     /// Commit with <c>CommitAsync</c> on a transaction the context began with <c>Database.BeginTransactionAsync</c>: the
     /// queue is written there, after the business writes. A rollback to a savepoint drops the messages enqueued after
     /// it, and a released savepoint keeps them. Savepoints are tracked by order, not name: a rollback to an older named
-    /// savepoint while later savepoints are live keeps the messages enqueued after the most recent live one. After a
-    /// failed transaction, re-run the unit of work on a fresh context.
+    /// savepoint while later savepoints are live keeps the messages enqueued after the most recent live one. A rollback
+    /// keeps its savepoint live, so rolling back to an inner savepoint and then to an outer one keeps the messages
+    /// enqueued between them unless the inner savepoint was released first. Both cases cause extra sends, never a loss.
+    /// After a failed transaction, re-run the unit of work on a fresh context.
     /// </para>
     /// <para>
     /// A commit EF never sees (<c>GetDbTransaction().Commit()</c>, raw SQL <c>COMMIT</c>) can commit the business
