@@ -43,3 +43,4 @@ run: run_9a54f09b3e25
 - 2026-12-10T14:03:46Z verdict — coord 7 APPROVE
 - 2026-12-10T14:05:23Z closeout — closeout d9f52fb; all 7 coords approved
 - 2026-12-10T14:08:07Z gate — ask gate_bd463a9d1868 on task_20d070230587 (status completed): PR #18 verdict
+- 2026-12-10T14:19:56Z note — PR #18 relay image-scan HIGH=2 (base image, unrelated); foreman O1: base-image fix in separate PR (task_3dc730cf04ee); rebase #18 after it merges
