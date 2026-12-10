@@ -9,8 +9,23 @@ public static class OutboxDbContextExtensions
     /// <remarks>
     /// <para>
     /// Commit with <c>CommitAsync</c> on a transaction the context began with <c>Database.BeginTransactionAsync</c>: the
-    /// queue is written there, after the business writes. A rollback to a savepoint does not drop messages enqueued
-    /// after the savepoint. After a failed transaction, re-run the unit of work on a fresh context.
+    /// queue is written there, after the business writes. A rollback to a savepoint drops the messages enqueued after
+    /// it, and a released savepoint keeps them. Savepoints are tracked by order, not name: a rollback to an older named
+    /// savepoint while later savepoints are live keeps the messages enqueued after the most recent live one. After a
+    /// failed transaction, re-run the unit of work on a fresh context.
+    /// </para>
+    /// <para>
+    /// A commit EF never sees (<c>GetDbTransaction().Commit()</c>, raw SQL <c>COMMIT</c>) can commit the business
+    /// writes without the queue. While EF still holds that transaction, the next <c>SaveChanges[Async]</c>, enqueue,
+    /// <c>IOutboxPublisher.PublishAsync(DbContext, ...)</c> or <c>Commit[Async]</c> discards the queued messages with
+    /// Warning <c>OutboxMessagesDiscarded</c> and throws <see cref="InvalidOperationException"/>. Once EF disposed the
+    /// transaction, only the Warning is logged. A raw <c>COMMIT</c> followed by a new transaction on the same connection
+    /// passed to <c>Database.UseTransaction</c> is not detected when the provider returns the same <c>DbTransaction</c>
+    /// instance (Npgsql): the queue is written in the new transaction. Before completing a transaction outside EF,
+    /// publish with <c>IOutboxPublisher.PublishAsync(DbContext, ...)</c> instead. See
+    /// <c>pernix-architecture/adr/0001-transactional-row-writer-pattern.md</c>, "Clarification (2026-12-08): EF-invisible
+    /// commits and savepoints" and "Amendment (2026-12-09): precise limits of the EF clarification", bullet "Rebinding
+    /// after a raw commit is not detected".
     /// </para>
     /// <para>
     /// Under <c>Database.UseTransaction</c>, inside a <c>TransactionScope</c>, or for <c>ExecuteUpdate</c> or raw SQL
@@ -34,7 +49,9 @@ public static class OutboxDbContextExtensions
     /// <exception cref="ArgumentNullException"><paramref name="context"/> is null.</exception>
     /// <exception cref="InvalidOperationException">
     /// The context was configured without <c>UseOutbox</c>, or its execution strategy retries on failure and it has no
-    /// current EF transaction, or its current transaction came from <c>Database.UseTransaction</c>. Nothing is queued.
+    /// current EF transaction, or its current transaction came from <c>Database.UseTransaction</c>, or its current
+    /// transaction was completed outside EF while holding queued messages (the messages are discarded). Nothing is
+    /// queued.
     /// </exception>
     public static void EnqueueOutbox(this DbContext context, OutboxMessage message)
     {

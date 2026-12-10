@@ -28,9 +28,37 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
         return new ValueTask<InterceptionResult<int>>(result);
     }
 
+    public int SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        EndSave(eventData.Context);
+        return result;
+    }
+
+    public ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        EndSave(eventData.Context);
+        return new ValueTask<int>(result);
+    }
+
+    public void SaveChangesFailed(DbContextErrorEventData eventData) => EndSave(eventData.Context);
+
+    public Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+    {
+        EndSave(eventData.Context);
+        return Task.CompletedTask;
+    }
+
+    public void SaveChangesCanceled(DbContextEventData eventData) => EndSave(eventData.Context);
+
+    public Task SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken = default)
+    {
+        EndSave(eventData.Context);
+        return Task.CompletedTask;
+    }
+
     public DbTransaction TransactionStarted(DbConnection connection, TransactionEndEventData eventData, DbTransaction result)
     {
-        Started(eventData);
+        Started(eventData, result);
         return result;
     }
 
@@ -40,13 +68,13 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
         DbTransaction result,
         CancellationToken cancellationToken = default)
     {
-        Started(eventData);
+        Started(eventData, result);
         return new ValueTask<DbTransaction>(result);
     }
 
     public DbTransaction TransactionUsed(DbConnection connection, TransactionEventData eventData, DbTransaction result)
     {
-        Used(eventData);
+        Used(eventData, result);
         return result;
     }
 
@@ -56,7 +84,7 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
         DbTransaction result,
         CancellationToken cancellationToken = default)
     {
-        Used(eventData);
+        Used(eventData, result);
         return new ValueTask<DbTransaction>(result);
     }
 
@@ -68,10 +96,7 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
             return result;
         }
 
-        if (queue.IsPoisoned(eventData.TransactionId))
-        {
-            throw new InvalidOperationException(OutboxErrors.PoisonedTransaction);
-        }
+        CheckCommit(queue, eventData.TransactionId);
 
         if (queue.Count > 0)
         {
@@ -93,10 +118,7 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
             return new ValueTask<InterceptionResult>(result);
         }
 
-        if (queue.IsPoisoned(eventData.TransactionId))
-        {
-            throw new InvalidOperationException(OutboxErrors.PoisonedTransaction);
-        }
+        CheckCommit(queue, eventData.TransactionId);
 
         if (queue.Count == 0)
         {
@@ -107,20 +129,20 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
     }
 
     public void TransactionCommitted(DbTransaction transaction, TransactionEndEventData eventData) =>
-        OutboxQueue.Find(eventData.Context)?.ResetPending();
+        OutboxQueue.Find(eventData.Context)?.Committed();
 
     public Task TransactionCommittedAsync(
         DbTransaction transaction,
         TransactionEndEventData eventData,
         CancellationToken cancellationToken = default)
     {
-        OutboxQueue.Find(eventData.Context)?.ResetPending();
+        OutboxQueue.Find(eventData.Context)?.Committed();
         return Task.CompletedTask;
     }
 
     public InterceptionResult TransactionRollingBack(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
     {
-        OutboxQueue.Find(eventData.Context)?.RollBack();
+        OutboxQueue.Find(eventData.Context)?.RollBack(eventData.TransactionId);
         return result;
     }
 
@@ -130,8 +152,35 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
         InterceptionResult result,
         CancellationToken cancellationToken = default)
     {
-        OutboxQueue.Find(eventData.Context)?.RollBack();
+        OutboxQueue.Find(eventData.Context)?.RollBack(eventData.TransactionId);
         return new ValueTask<InterceptionResult>(result);
+    }
+
+    public void CreatedSavepoint(DbTransaction transaction, TransactionEventData eventData) =>
+        BoundQueue(eventData)?.SavepointCreated();
+
+    public Task CreatedSavepointAsync(DbTransaction transaction, TransactionEventData eventData, CancellationToken cancellationToken = default)
+    {
+        BoundQueue(eventData)?.SavepointCreated();
+        return Task.CompletedTask;
+    }
+
+    public void RolledBackToSavepoint(DbTransaction transaction, TransactionEventData eventData) =>
+        BoundQueue(eventData)?.RolledBackToSavepoint();
+
+    public Task RolledBackToSavepointAsync(DbTransaction transaction, TransactionEventData eventData, CancellationToken cancellationToken = default)
+    {
+        BoundQueue(eventData)?.RolledBackToSavepoint();
+        return Task.CompletedTask;
+    }
+
+    public void ReleasedSavepoint(DbTransaction transaction, TransactionEventData eventData) =>
+        BoundQueue(eventData)?.SavepointReleased();
+
+    public Task ReleasedSavepointAsync(DbTransaction transaction, TransactionEventData eventData, CancellationToken cancellationToken = default)
+    {
+        BoundQueue(eventData)?.SavepointReleased();
+        return Task.CompletedTask;
     }
 
     private static void Guard(DbContext? context)
@@ -144,14 +193,26 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
 
         var current = context!.Database.CurrentTransaction;
         queue.Sync(current);
+        queue.ThrowIfBypassed(current);
         if (queue.Count > 0 && current is null)
         {
             throw new InvalidOperationException(OutboxErrors.NoTransactionAtSave);
         }
+
+        queue.InSave = true;
+    }
+
+    private static void EndSave(DbContext? context)
+    {
+        var queue = OutboxQueue.Find(context);
+        if (queue is not null)
+        {
+            queue.InSave = false;
+        }
     }
 
     // CurrentTransaction is not yet assigned here, and any bound transaction has ended.
-    private static void Started(TransactionEndEventData eventData)
+    private static void Started(TransactionEndEventData eventData, DbTransaction transaction)
     {
         var queue = OutboxQueue.Find(eventData.Context);
         if (queue is null)
@@ -160,11 +221,17 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
         }
 
         queue.Sync(null);
-        queue.Bind(eventData.TransactionId, used: false);
+        queue.Bind(eventData.TransactionId, transaction, used: false);
     }
 
-    private static void Used(TransactionEventData eventData)
+    // CurrentTransaction still set: EF throws its own error after this event, so the queue and binding stay untouched.
+    private static void Used(TransactionEventData eventData, DbTransaction transaction)
     {
+        if (eventData.Context?.Database.CurrentTransaction is not null)
+        {
+            return;
+        }
+
         var queue = OutboxQueue.Find(eventData.Context);
         if (queue is null)
         {
@@ -177,7 +244,24 @@ internal sealed class OutboxInterceptor : ISaveChangesInterceptor, IDbTransactio
             throw new InvalidOperationException(OutboxErrors.UsedTransaction);
         }
 
-        queue.Bind(eventData.TransactionId, used: true);
+        queue.Bind(eventData.TransactionId, transaction, used: true);
+    }
+
+    // Bypass before poison, so a bypassed commit is reported as BypassedCommit.
+    private static void CheckCommit(OutboxQueue queue, Guid transactionId)
+    {
+        queue.ThrowIfBypassed(transactionId);
+
+        if (queue.IsPoisoned(transactionId))
+        {
+            throw new InvalidOperationException(OutboxErrors.PoisonedTransaction);
+        }
+    }
+
+    private static OutboxQueue? BoundQueue(TransactionEventData eventData)
+    {
+        var queue = OutboxQueue.Find(eventData.Context);
+        return queue is not null && queue.BoundTransactionId == eventData.TransactionId ? queue : null;
     }
 
     private async ValueTask<InterceptionResult> FlushAsync(
