@@ -284,7 +284,7 @@ Rules:
 
 ## EF Core: explicit transaction
 
-`IOutboxPublisher.PublishAsync(DbContext, ...)` writes in `Database.CurrentTransaction`. It needs no `UseOutbox` and does not touch the outbox queue. Without a current EF transaction it throws E7 and writes nothing.
+`IOutboxPublisher.PublishAsync(DbContext, ...)` writes in `Database.CurrentTransaction`. It needs no `UseOutbox` and never writes queued messages. With `UseOutbox`, it first runs the bypassed-commit check: a current transaction holding queued messages that was completed outside EF throws E9 and writes nothing. Without a current EF transaction it throws E7 and writes nothing.
 
 <!-- snippet: ef-o15-savechanges -->
 ```csharp
