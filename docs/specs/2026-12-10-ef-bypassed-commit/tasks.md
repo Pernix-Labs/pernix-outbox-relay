@@ -1,9 +1,9 @@
 ---
 status: approved
 createdAt: 2026-12-10T13:48:33Z
-updatedAt: 2026-12-10T13:50:20Z
+updatedAt: 2026-12-10T14:05:23Z
 approvedAt: 2026-12-10T13:50:20Z
-completedAt: null
+completedAt: 2026-12-10T14:05:23Z
 ---
 
 # Tasks: EF queue bypassed-commit detection and savepoint truncation
