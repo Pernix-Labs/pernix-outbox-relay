@@ -40,6 +40,12 @@ LABEL org.opencontainers.image.revision=$BUILD_COMMIT \
       org.opencontainers.image.version=$BUILD_VERSION \
       org.opencontainers.image.title=outbox-relay
 
+# CVE-2026-136270: aspnet:10.0 ships glibc 2.39-0ubuntu8.12, fixed in 2.39-0ubuntu8.13 (noble-security).
+# Requires a BASE_IMAGE with apt and a shell; remove once the base image carries the fix.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
+ && rm -rf /var/lib/apt/lists/*
+
 EXPOSE 5612
 WORKDIR /app
 COPY --from=build --chown=1654:1654 /app/publish .
